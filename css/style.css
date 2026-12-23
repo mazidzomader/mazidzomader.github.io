@@ -225,6 +225,9 @@ p {
   pointer-events: none;
 }
 
+/* The timeline on the introduction page has more to show */
+.latent.tall { height: clamp(54px, 30px + 4.5vw, 124px); }
+
 /* ── Container ──────────────────────────────────────────── */
 
 .container {

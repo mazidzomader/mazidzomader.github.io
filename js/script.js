@@ -131,8 +131,8 @@ document.addEventListener('DOMContentLoaded', () => {
         ctx.font = `${style} ${size}px "STIX Two Text", serif`;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        if (lit < 1) { ctx.globalAlpha = 0.75 * (1 - lit); ctx.fillStyle = muted; ctx.fillText(words, x, y); }
-        if (lit > 0) { ctx.globalAlpha = lit; ctx.fillStyle = accent; ctx.fillText(words, x, y); }
+        if (lit < 1) { ctx.globalAlpha = 0.75 * present * (1 - lit); ctx.fillStyle = muted; ctx.fillText(words, x, y); }
+        if (lit > 0) { ctx.globalAlpha = present * lit; ctx.fillStyle = accent; ctx.fillText(words, x, y); }
     }
 
     // A gradient hopping one state back: drawn up to `reach`, with an arrow head on arrival
@@ -146,61 +146,522 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // Each scene prepares itself for the current width and returns a function of time
     const scenes = {
-        // Clusters of related points; arcs connect one cluster to another
+        // A timeline of AI, without words. The light brings out each model in turn, large, and
+        // shows how it works; then it shrinks and goes on training, errors in red. After the
+        // last one the light travels back, and the models vanish as it passes them.
         index() {
-            let seed = 7;
-            const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
-            const spread = () => random() + random() + random() - 1.5;
-            const count = Math.max(5, Math.floor(W / 62));
-            const levels = [60, 34, 66, 40, 62, 32, 56];
-            const clusters = Array.from({ length: count }, (_, c) => {
-                const x = (c + 0.5) * W / count;
-                const y = levels[c % 7];
-                const points = Array.from({ length: 14 }, () => [spread() * 19, spread() * 17]);
-                // Each point is joined to its nearest neighbour already in the cluster
-                const joins = points.slice(1).map((p, n) => {
-                    const near = points.slice(0, n + 1).map((q, m) => [Math.hypot(p[0] - q[0], p[1] - q[1]), m]);
-                    return [n + 1, near.sort((a, b) => a[0] - b[0])[0][1]];
-                });
-                return { x, y, points, joins };
+            const red = drawing => { accent = bad; drawing(); accent = normal; };
+            const shape = (points, lit, strength = 1) => {
+                ctx.beginPath();
+                points.forEach(([x, y]) => ctx.lineTo(x, y));
+                ctx.closePath();
+                if (lit < 1) { ctx.globalAlpha = 0.35 * strength * (1 - lit) * present; ctx.fillStyle = muted; ctx.fill(); }
+                if (lit > 0) { ctx.globalAlpha = strength * lit * present; ctx.fillStyle = accent; ctx.fill(); }
+            };
+            const square = (x, y, s, h = s) => [[x - s, y - h], [x + s, y - h], [x + s, y + h], [x - s, y + h], [x - s, y - h]];
+            const diamond = (x, y, s) => [[x, y - s], [x + s, y], [x, y + s], [x - s, y]];
+            const arc = (x, y, r, from = 0, to = TURN) => Array.from({ length: 25 }, (_, k) => {
+                const angle = mix(from, to, k / 24);
+                return [x + Math.cos(angle) * r, y + Math.sin(angle) * r];
             });
-            const EVERY = 2.6;
-            const pairs = Math.max(1, Math.round(count / 7));
-            const pick = (n, p) => {
-                const zone = count / pairs;
-                const a = Math.floor(p * zone + (n * 2 + p) % Math.max(1, zone - 2));
-                return [a, Math.min(count - 1, a + 2 + (n + p) % 2)];
-            };
-            return t => {
-                const n = Math.floor(t / EVERY);
-                const now = t % EVERY;
-                const lit = new Array(count).fill(0);
-                for (let p = 0; p < pairs; p++) {
-                    const [a, b] = pick(n, p);
-                    const fade = 1 - ease((now - 2.1) / 0.5);
-                    const reach = ease((now - 0.3) / 0.8);
-                    lit[a] = Math.max(lit[a], ease(now / 0.4) * fade);
-                    lit[b] = Math.max(lit[b], ease((now - 0.95) / 0.4) * fade);
-                    const from = clusters[a];
-                    const to = clusters[b];
-                    const lift = Math.min(34, (from.y + to.y) / 2 - 5);
-                    const arc = [];
-                    for (let k = 0; k <= 24; k++) {
-                        const s = k / 24 * reach;
-                        arc.push([mix(from.x, to.x, s), mix(from.y, to.y, s) - Math.sin(s * Math.PI) * lift]);
+            const open = (x, y, lit, r = 2.6) => line(arc(x, y, r), lit, 2, 1.3);
+            const noise = n => Math.abs(Math.sin(n * 127.1 + 3) * 43758.5) % 1 - 0.5;
+            const range = (length, make) => Array.from({ length }, (_, n) => make(n));
+            const part = (from, to, k) => [mix(from[0], to[0], k), mix(from[1], to[1], k)];
+            // Splits a run into `n` rounds: which round it is, and how far through
+            const rounds = (q, n) => { const k = Math.min(n - 1, Math.floor(q * n)); return [k, q * n - k]; };
+
+            // Every model draws within x -46 to 46 and y -25 to 25, and has two parts:
+            // use(p, lit) shows it at work, with p from 0 to 1. learn(q, beat, lit) shows it being
+            // trained: q is how much it knows, and beat counts the rounds of training. While beat
+            // is 0 it is getting ready, and q falls from 1 to 0 as it forgets.
+
+            // Linear regression: read a value off the line; tilt the line until the misses are small
+            const linear = (() => {
+                const points = range(10, n => [n * 8.2 - 37, -0.42 * (n * 8.2 - 37) + noise(n + 40) * 17]);
+                const mean = axis => points.reduce((sum, p) => sum + p[axis], 0) / points.length;
+                const [mx, my] = [mean(0), mean(1)];
+                const slope = points.reduce((sum, [x, y]) => sum + (x - mx) * (y - my), 0) / points.reduce((sum, [x]) => sum + (x - mx) ** 2, 0);
+                const axes = lit => line([[-44, -25], [-44, 24], [44, 24]], lit, 0.8);
+                return {
+                    use(p, lit) {
+                        const f = x => my + slope * (x - mx);
+                        axes(lit);
+                        points.forEach(([x, y]) => dot(x, y, lit * 0.6, 1.15));
+                        line([[-42, f(-42)], [42, f(42)]], lit, 1.4, 1.8);
+                        if (p <= 0) return;
+                        const x = mix(-34, 34, ease(p));
+                        line([[x, 24], [x, f(x)], [-44, f(x)]], lit, 0.7);
+                        dot(x, f(x), lit, 2.1);
+                        dot(-44, f(x), lit, 1.5);
+                    },
+                    learn(q, beat, lit) {
+                        // Each round measures every miss, then moves the line to shorten them
+                        const [k, f] = [Math.floor(beat), beat % 1];
+                        const left = round => [1, 0.58, 0.32, 0.15, 0.05][round] ?? (round % 2 ? 0.04 : -0.04);
+                        const off = beat ? mix(left(k), left(k + 1), ease((f - 0.45) / 0.4)) : 1 - q;
+                        const height = x => my + off * 4 + (slope + off * 0.82) * (x - mx);
+                        const measured = beat ? ease(f / 0.35) * (1 - ease((f - 0.9) / 0.1)) : 0;
+                        axes(lit);
+                        if (measured > 0.02) red(() => points.forEach(([x, y]) => line([[x, y], [x, mix(y, height(x), measured)]], lit, 1.2, 1.7)));
+                        points.forEach(([x, y]) => dot(x, y, lit, 1.15));
+                        line([[-42, height(-42)], [42, height(42)]], lit, 1.4, 1.8);
                     }
-                    if (reach > 0) line(arc, 1, fade);
-                    if (reach > 0 && reach < 1) dot(...arc[24], 1, 1.5);
-                }
-                clusters.forEach((cluster, c) => {
-                    const at = cluster.points.map(([x, y], i) => [
-                        cluster.x + x * (1 + lit[c] * 0.12) + Math.sin(t * 0.8 + i + c) * 1.4,
-                        cluster.y + y * (1 + lit[c] * 0.12) + Math.cos(t * 0.7 + i * 2 + c) * 1.4
-                    ]);
-                    cluster.joins.forEach(([i, j]) => line([at[i], at[j]], lit[c]));
-                    at.forEach(([x, y]) => dot(x, y, lit[c], 1 + lit[c] * 0.25));
+                };
+            })();
+
+            // Neural network: signals go forward; training sends the error back and reshapes the weights
+            const ann = (() => {
+                const layers = [3, 4, 4, 2].map((size, l) => range(size, n => [l * 25 - 37.5, (n - (size - 1) / 2) * 13.5]));
+                const wires = layers.slice(1).flatMap((layer, l) => layer.flatMap((to, n) => layers[l].map((from, m) => [from, to, l, (n + m + l) % 3 ? 0.28 : 1.25])));
+                return {
+                    use(p, lit) {
+                        wires.forEach(([from, to, l, weight]) => {
+                            const reach = clamp(p * 4 - l - 0.3);
+                            line([from, to], 0, 0.8);
+                            if (reach > 0) line([from, part(from, to, reach)], lit, weight);
+                        });
+                        layers.forEach((layer, l) => layer.forEach(([x, y]) => dot(x, y, ease(p * 4 - l + 0.6) * lit, 1.9)));
+                    },
+                    learn(q, beat, lit) {
+                        const f = beat % 1;
+                        const ahead = f / 0.4 * 4 - 0.5;
+                        const back = 3 - ((f - 0.45) / 0.55 * 4.6 - 0.6);
+                        const error = f > 0.4 ? 1 - 0.7 * q : 0;
+                        wires.forEach(([from, to, l, weight]) => {
+                            line([from, to], lit, mix(0.6, weight, q));
+                            const pushed = bump(back - l - 0.5, 0.45) * error;
+                            if (pushed > 0.04) red(() => line([from, to], lit * pushed, 1, 1.4));
+                        });
+                        layers.forEach((layer, l) => layer.forEach(([x, y]) => {
+                            dot(x, y, lit, 1.7 + bump(ahead - l, 0.5) * 0.8);
+                            const pushed = bump(back - l, 0.45) * error;
+                            if (pushed > 0.04) red(() => dot(x, y, lit * pushed, 2.3));
+                        }));
+                    }
+                };
+            })();
+
+            // Convolution: a window slides and fills a map; training sharpens what the window looks for
+            const cnn = (() => {
+                const pixels = [2, 3, 7, 10, 12, 17, 18, 23, 25, 28, 32, 33];
+                const tone = k => 0.35 + (k * 5 % 4) * 0.21;
+                const image = lit => range(36, k => dot(k % 6 * 7 - 42, Math.floor(k / 6) * 7 - 17.5, pixels.includes(k) ? lit : 0, pixels.includes(k) ? 1.5 : 1));
+                const cell = k => [k % 4 * 9 + 16, Math.floor(k / 4) * 9 - 13.5];
+                const beam = (x, y, [tx, ty], lit, strength) => [-10.5, 10.5].forEach(d => line([[x + 10.5, y + d], [tx, ty]], lit, strength));
+                return {
+                    use(p, lit) {
+                        const at = Math.min(15, Math.floor(p * 16));
+                        image(lit);
+                        range(16, k => shape(square(...cell(k), 3.4), k <= at ? lit : 0, k <= at && lit > 0 ? tone(k) : 0.6));
+                        if (lit < 0.05) return;
+                        const [x, y] = [at % 4 * 7 - 35, Math.floor(at / 4) * 7 - 10.5];
+                        line(square(x, y, 10.5), lit, 1.3, 1.6);
+                        beam(x, y, cell(at), lit, 0.6);
+                    },
+                    learn(q, beat, lit) {
+                        const f = beat % 1;
+                        const sure = ease(q * 1.1);
+                        // The window opens up into the filter it holds
+                        const opened = beat ? 1 : 1 - q;
+                        const fading = present;
+                        if (opened < 1) { present = fading * (1 - opened); image(lit); present = fading; }
+                        range(16, k => shape(square(...cell(k), 3.4), lit, mix(0.5 + noise(k + 5) * 0.7, tone(k), sure)));
+                        // The filter itself, from random to a clear pattern
+                        range(9, k => shape(square(mix(-14, -27, opened) + (k % 3 - 1) * mix(7, 11, opened), mix(10.5, 0, opened) + (Math.floor(k / 3) - 1) * mix(7, 11, opened), mix(3, 4.9, opened)), lit, opened * mix(0.5 + noise(k + 50) * 0.8, k % 3 === 1 ? 1 : 0.15, sure)));
+                        line(square(mix(-14, -27, opened), mix(10.5, 0, opened), mix(10.5, 18, opened)), lit, 1.3, 1.6);
+                        if (!beat) return;
+                        [-18, 18].forEach(d => line([[-9, d], [11, d]], lit, 0.5));
+                        if (f < 0.45) { dot(mix(-8, 11, f / 0.45), 0, lit, 2); return; }
+                        red(() => {
+                            const k = (f - 0.45) / 0.55;
+                            const wrong = lit * (1 - 0.55 * q);
+                            line(square(29.5, 0, 18), wrong * (1 - k), 1.3, 1.6);
+                            if (k < 0.7) dot(mix(11, -8, k / 0.7), 0, wrong, 2);
+                            line(square(-27, 0, 18), wrong * bump(k - 0.8, 0.2), 1.3, 1.9);
+                        });
+                    }
+                };
+            })();
+
+            // Recurrent network: one cell feeding itself; training unrolls it and goes back through time
+            const rnn = (() => {
+                const loop = k => { const angle = mix(-2.55, 2.55, k); return [12 + Math.cos(angle) * 15, Math.sin(angle) * 15]; };
+                const circle = (lit, strength = 1.2) => {
+                    line(range(25, k => loop(k / 24)), lit, strength, 1.5);
+                    line([[0.5, 14], loop(1), [7.5, 13.5]], lit, strength, 1.5);
+                };
+                const cell = (x, r, lit, strength = 1) => {
+                    line([[x, 25], [x, r + 1]], lit, strength);
+                    line([[x, -r - 1], [x, -25]], lit, strength);
+                    ring(x, 0, r, lit, 1.1 * strength);
+                    dot(x, 0, lit, 1.8 * strength);
+                };
+                return {
+                    use(p, lit) {
+                        circle(lit);
+                        cell(-12, 11.5, lit);
+                        if (p <= 0 || p >= 1) return;
+                        const [, f] = rounds(p, 4);
+                        dot(-12, 0, lit, 1.8 + 2 * bump(f - 0.08, 0.15));
+                        dot(...loop(f), lit, 2.1);
+                        dot(-12, 25 - 13 * f, lit, 1.5);
+                        dot(-12, -12 - 13 * f, lit, 1.5);
+                    },
+                    learn(q, beat, lit) {
+                        const apart = beat ? 1 : 1 - q; // unrolled, one copy for each step in time
+                        const x = n => mix(-12, n * 25 - 37.5, apart);
+                        const r = mix(11.5, 8, apart);
+                        if (apart < 0.98) circle(lit, 1.2 * (1 - apart));
+                        range(4, n => {
+                            if (n && apart < 0.05) return;
+                            cell(x(n), r, lit, n ? apart : 1);
+                            if (n < 3) line([[x(n) + r + 1, 0], [x(n + 1) - r - 1, 0]], lit, 1.1 * apart);
+                        });
+                        if (apart < 0.98) return;
+                        const f = beat % 1;
+                        const ahead = f / 0.35;
+                        if (ahead < 1) dot(mix(x(0), x(3), ahead), 0, lit, 2.4);
+                        const hops = (f - 0.38) / 0.6 * 3;
+                        red(() => range(3, h => {
+                            const reach = clamp(hops - h);
+                            if (reach <= 0) return;
+                            const weak = 0.62 ** h * (1 - 0.35 * q);
+                            const [a, b] = [x(3 - h), x(2 - h)];
+                            const at = s => [mix(a - 2, b + 2, s), -r - 2 - Math.sin(s * Math.PI) * (4 + 9 * weak)];
+                            line(range(13, s => at(s / 12 * reach)), lit, 0.4 + weak, 1.6);
+                            if (reach < 1) dot(...at(reach), lit, 0.8 + weak);
+                            if (hops - h > 0.7) ring(b, 0, r, lit * weak * ease(hops - h - 0.7), 1.1);
+                        }));
+                    }
+                };
+            })();
+
+            // LSTM: a memory line past three gates; training runs back along it, and sets the gates
+            const lstm = (() => {
+                const gates = [-20, 0, 20];
+                const picture = (lit, opened) => {
+                    line(square(0, 0, 34, 21), lit, 0.9);
+                    line([[-46, -12], [46, -12]], lit, 1.3, 2);
+                    line([[-46, 13], [46, 13]], lit);
+                    gates.forEach((x, n) => {
+                        line([[x, 13], [x, 6.5]], lit, 0.9);
+                        line([[x, -4.5], [x, -12]], lit, 0.9);
+                        line(arc(x, 1, 5.5), lit, 1.3, 1.4);
+                        dot(x, 1, lit, 0.4 + opened[n] * 1.7);
+                        dot(x, -12, lit, 1.3);
+                    });
+                };
+                const set = [1, 0.45, 0.8];
+                return {
+                    use(p, lit) {
+                        const [, f] = rounds(p, 2);
+                        const x = mix(-46, 46, f);
+                        const running = p > 0 && p < 1;
+                        picture(lit, gates.map((gate, n) => (running ? set[n] * ease((x - gate + 10) / 9) : p ? set[n] : 0.2)));
+                        if (!running) return;
+                        dot(x, -12, lit, 2.1);
+                        dot(x, 13, lit, 1.6);
+                    },
+                    learn(q, beat, lit) {
+                        const [k, f] = [Math.floor(beat), beat % 1];
+                        picture(lit, gates.map((_, n) => mix([0.2, 1, 0.1][n], set[n], beat ? ease((k + ease(f * 2 - 0.9)) / 5) : q)));
+                        if (!beat) return;
+                        if (f < 0.4) { dot(mix(-46, 46, f / 0.4), -12, lit, 2.1); return; }
+                        const x = mix(46, -46, (f - 0.4) / 0.6);
+                        red(() => {
+                            line([[46, -12], [x, -12]], lit * (1 - 0.6 * q), 1.3, 2.2);
+                            dot(x, -12, lit, 2.1);
+                            gates.forEach(gate => {
+                                const near = bump(x - gate, 8);
+                                if (near > 0.04) line(arc(gate, 1, 5.5), lit * near, 1.3, 1.8);
+                            });
+                        });
+                    }
+                };
+            })();
+
+            // Sequence to sequence: read into z, write back out; the error returns through z as well
+            const seq2seq = (() => {
+                const reads = [-41, -28, -15];
+                const writes = [15, 28, 41];
+                const picture = (lit, read, wrote, full) => {
+                    line([[-41, 0], [-6, 0]], lit * 0.6);
+                    line([[6, 0], [41, 0]], lit * 0.6);
+                    shape(square(0, 0, 5.5, 15), 0, 0.3);
+                    if (full > 0) shape(square(0, 15 - 15 * full, 5.5, 15 * full), lit, 0.8);
+                    line(square(0, 0, 5.5, 15), lit, 1.4, 1.7);
+                    [[reads, 1, read], [writes, -1, wrote]].forEach(([cells, way, done]) => cells.forEach((x, n) => {
+                        const on = lit * done(n);
+                        line([[x, way * 6], [x, way * 15]], on, 0.9);
+                        shape(square(x, 0, 4.6), on, 0.9);
+                        shape(square(x, way * 19, 3.4), way > 0 ? Math.max(on, lit * 0.5) : on, 0.95);
+                    }));
+                };
+                return {
+                    use(p, lit) {
+                        picture(lit, n => ease(p * 9 - n), n => ease(p * 9 - 5 - n), ease(p * 3.2 - 0.55));
+                        if (p > 0 && p < 0.42) dot(mix(-41, 0, p / 0.42), 0, lit, 2.2);
+                        else if (p >= 0.5 && p < 0.9) dot(mix(0, 41, (p - 0.5) / 0.4), 0, lit, 2.2);
+                    },
+                    learn(q, beat, lit) {
+                        const [k, f] = [Math.floor(beat), beat % 1];
+                        // Each round reads the sentence again and writes a fresh answer
+                        const ahead = beat ? mix(-41, 41, clamp(f / 0.35)) : -41;
+                        const clear = beat ? 1 - ease((f - 0.92) / 0.08) : q;
+                        picture(lit, n => Math.max(ease((ahead - reads[n] + 8) / 8), 0.4), n => Math.max(beat ? 0 : q, ease((ahead - writes[n] + 4) / 6)) * clear, Math.max(beat ? 0 : q, ease((ahead + 8) / 14)) * clear);
+                        if (!beat) return;
+                        // Fewer wrong words every round, until it is only one now and then
+                        const seen = lit * ease((f - 0.3) * 8) * (1 - ease((f - 0.85) / 0.15));
+                        red(() => (k < 4 ? writes.slice([0, 1, 1, 2][k]) : [writes[k * 2 % 3]]).forEach(x => {
+                            shape(square(x, -19, 3.4), seen);
+                            if (seen > 0.02) line(square(x, -19, 5.4), seen, 1, 1.4);
+                        }));
+                        if (f < 0.35) { dot(mix(-41, 41, f / 0.35), 0, lit, 2.2); return; }
+                        const x = mix(41, -41, (f - 0.35) / 0.6);
+                        if (x < -41) return;
+                        red(() => {
+                            line([[41, 0], [x, 0]], lit * (1 - 0.6 * q), 1.3, 2.2);
+                            if (bump(x, 9) > 0.04) line(square(0, 0, 5.5, 15), lit * bump(x, 9), 1.3, 2.2);
+                            dot(x, 0, lit, 2.2);
+                        });
+                    }
+                };
+            })();
+
+            // Transformer: every word attends to every other at once; training finds the few that matter
+            const transformer = (() => {
+                const at = n => n * 16 - 40;
+                const weigh = (i, j) => (i === (j * 5 + 2) % 6 ? 1.4 : i === j ? 0.8 : 0.07);
+                const words = (y, lit) => range(6, n => shape(square(at(n), y, 3.6), lit, 0.95));
+                const picture = (lit, weight, reach) => range(36, k => {
+                    const [i, j] = [k % 6, Math.floor(k / 6)];
+                    line([[at(i), 19], [at(j), -19]], 0, 0.45);
+                    if (reach > 0) line([[at(i), 19], part([at(i), 19], [at(j), -19], reach)], lit, weight(i, j), 1.1 + weight(i, j) * 0.35);
                 });
+                return {
+                    use(p, lit) {
+                        const focus = p * 9 - 3;
+                        picture(lit, (i, j) => weigh(i, j) * (p > 0 && p < 1 ? 0.45 + 0.9 * bump(focus - j, 0.8) : 1), ease(p * 3.2));
+                        words(20, lit);
+                        words(-20, ease(p * 6 - 1.6) * lit);
+                    },
+                    learn(q, beat, lit) {
+                        const [k, f] = [Math.floor(beat), beat % 1];
+                        picture(lit, (i, j) => mix(0.42, weigh(i, j), ease(q * 1.1)), 1);
+                        words(20, lit);
+                        words(-20, lit);
+                        // Wrong guesses at the top send the error down every connection together
+                        const down = clamp((f - 0.35) / 0.4);
+                        const wrong = lit * ease((f - 0.15) * 6) * (1 - ease((f - 0.8) / 0.2));
+                        if (wrong > 0.02) red(() => (k < 5 ? [1, 4, 2, 5, 0].slice(k) : [k * 5 % 6]).forEach(j => {
+                            shape(square(at(j), -20, 3.6), wrong);
+                            if (down > 0) range(6, i => line([[at(j), -19], part([at(j), -19], [at(i), 19], down)], wrong, 0.6));
+                        }));
+                    }
+                };
+            })();
+
+            // Generation: a picture out of noise; training adds the noise, and practises removing it
+            const generative = (() => {
+                const star = (x, y, r, dots) => range(dots, k => {
+                    const angle = k / dots * TURN;
+                    return [x + r * Math.cos(angle) ** 3, y + r * Math.sin(angle) ** 3];
+                });
+                const picture = [...star(-7, 3, 22, 28), ...star(-7, 3, 11, 12), ...star(28, -14, 10, 12)];
+                const spot = ([x, y], n, blur) => [mix(x, noise(n) * 88, blur), mix(y, noise(n + 200) * 48, blur)];
+                return {
+                    use(p, lit) {
+                        const blur = 1 - ease(p * 1.3);
+                        picture.forEach((place, n) => dot(...spot(place, n, blur), lit * (1 - 0.6 * blur), 1.2));
+                    },
+                    learn(q, beat, lit) {
+                        const [k, f] = [Math.floor(beat), beat % 1];
+                        const left = round => [0, 0.55, 0.36, 0.2, 0.1][round] ?? 0.05; // the noise it fails to remove
+                        const back = ease((f - 0.48) / 0.42);
+                        const blur = f < 0.48 ? mix(left(k), 1, ease(f / 0.4)) : mix(1, left(k + 1), back);
+                        const wrong = clamp(f < 0.48 ? left(k) * 4 * (1 - ease(f / 0.2)) : left(k + 1) * 4 * back);
+                        picture.forEach((place, n) => {
+                            const [x, y] = spot(place, n, blur);
+                            dot(x, y, lit * (1 - 0.6 * blur), 1.2);
+                            if (wrong > 0.03) red(() => dot(x, y, lit * wrong, 1.25));
+                        });
+                    }
+                };
+            })();
+
+            // Vision transformer: an image cut into patches, read like words by one summary token
+            const vit = (() => {
+                const tones = [0.15, 0.15, 0.9, 0.3, 0.75, 0.3, 0.75, 1, 0.75];
+                const place = n => n * 10.4 - 41.6;
+                const top = -18;
+                const tile = (x, y, s, tone, lit) => { shape(square(x, y, s), lit, 0.15 + tone * 0.8); line(square(x, y, s), lit, 0.8); };
+                const attend = (n, reach, lit, strength) => line([[place(n), 10], part([place(n), 10], [0, top + 5], reach)], lit, strength, 1.4);
+                return {
+                    use(p, lit) {
+                        const apart = ease(p * 4);
+                        const flat = ease((p - 0.3) * 3.4);
+                        const linked = ease((p - 0.62) * 4);
+                        const grid = 13 + apart * 3.5;
+                        tones.forEach((tone, n) => {
+                            tile(mix((n % 3 - 1) * grid, place(n), flat), mix((Math.floor(n / 3) - 1) * grid, 15, flat), mix(6.5, 4.3, flat), tone, lit);
+                            if (linked > 0) attend(n, linked, lit, tone * 1.3);
+                        });
+                        if (linked > 0) shape(diamond(0, top, 5 * ease(linked * 2)), lit);
+                    },
+                    learn(q, beat, lit) {
+                        const f = beat % 1;
+                        tones.forEach((tone, n) => {
+                            tile(place(n), 15, 4.3, tone, lit);
+                            attend(n, 1, lit, mix(0.55, tone * 1.3, ease(q * 1.1)));
+                        });
+                        shape(diamond(0, top, 5), lit);
+                        const wrong = ease((f - 0.15) * 6) * (1 - ease((f - 0.8) / 0.2)) * (1 - 0.5 * q) * lit;
+                        if (wrong < 0.02) return;
+                        const down = clamp((f - 0.35) / 0.4);
+                        red(() => {
+                            shape(diamond(0, top, 6.2), wrong);
+                            if (down > 0) tones.forEach((_, n) => line([[0, top + 5], part([0, top + 5], [place(n), 10], down)], wrong, 1, 1.5));
+                        });
+                    }
+                };
+            })();
+
+            // Agent: plans, uses tools, checks; training is trial and error, and what works is kept
+            const agent = (() => {
+                const tools = [[-35, -14], [35, -14], [-35, 15], [35, 15]];
+                const ends = ([x, y]) => [[Math.sign(x) * 13, Math.sign(y) * 4], [x - Math.sign(x) * 10, y - Math.sign(y) * 3]];
+                const icons = [
+                    [arc(-1.5, -1.5, 5), [[2.2, 2.2], [7, 7]]], // search
+                    [[[-3, -5], [-8, 0], [-3, 5]], [[3, -5], [8, 0], [3, 5]]], // code
+                    [square(0, 0, 6, 8), [[-3, -3], [3, -3]], [[-3, 2], [3, 2]]], // documents
+                    [[[-7, 0], [-2, 5], [7, -6]]] // check
+                ];
+                const icon = (n, lit) => icons[n].forEach(points => line(points.map(([x, y]) => [tools[n][0] + x, tools[n][1] + y]), lit, 1.4, 1.6));
+                const robot = (lit, busy) => {
+                    line(square(0, 0.5, 11, 8.5), lit, 1.4, 1.8);
+                    line([[0, -8], [0, -15]], lit, 1.2);
+                    dot(0, -16, lit, 1.5 + busy * 0.8 * lit);
+                    dot(-4.5, 0, lit, 1.5);
+                    dot(4.5, 0, lit, 1.5);
+                };
+                const tries = [[2, false], [0, true], [3, false], [1, true], [2, true], [3, true]];
+                return {
+                    use(p, lit) {
+                        const [turn, f] = rounds(p, 4);
+                        const out = p < 1 ? Math.sin(f * Math.PI) : 0;
+                        tools.forEach((tool, n) => {
+                            const used = (n < turn || p >= 1 ? 1 : n === turn ? ease(f * 2.4) : 0) * lit;
+                            const [from, to] = ends(tool);
+                            line([from, to], used, 1.1);
+                            icon(n, used);
+                            if (n === turn && out > 0.02 && lit > 0) dot(...part(from, to, out), lit, 1.8);
+                        });
+                        robot(lit, out);
+                    },
+                    learn(q, beat, lit) {
+                        const [turn, f] = [Math.floor(beat), beat % 1];
+                        // Once everything has worked, it goes on practising
+                        const [tried, worked] = tries[turn] ?? [turn % 4, true];
+                        const judged = lit * ease((f - 0.42) * 6) * (1 - ease((f - 0.85) / 0.15));
+                        tools.forEach((tool, n) => {
+                            const kept = tries.some(([m, good], k) => m === n && good && (k < turn || (k === turn && f > 0.6)));
+                            const [from, to] = ends(tool);
+                            const sure = kept ? lit : beat ? 0 : lit * q;
+                            line([from, to], sure, kept ? 1.4 : 0.9, kept ? 1.8 : 1.1);
+                            icon(n, sure);
+                            if (n !== tried || !beat) return;
+                            const signal = () => {
+                                if (judged > 0.02) { line([from, to], judged, 1.3, 1.8); icon(n, judged); }
+                                dot(...part(from, to, Math.sin(f * Math.PI)), lit, 1.9);
+                            };
+                            if (f > 0.45 && !worked) red(signal); else signal();
+                        });
+                        robot(lit, Math.sin(f * Math.PI));
+                        if (!worked && judged > 0.02) red(() => dot(0, -16, judged, 2.4));
+                    }
+                };
+            })();
+
+            const eras = [linear, ann, cnn, rnn, lstm, seq2seq, transformer, generative, vit, agent];
+            const BIG = 1.4; // the model under the light
+            const wide = 96 * BIG + 16; // and the room it takes
+            // The others share what is left, or keep their size and slide when it is too little
+            const share = (W - wide) / (eras.length - 1);
+            const room = share < 111 ? 128 : share;
+            const usual = Math.min(1.15, room / 111);
+            const total = room * (eras.length - 1) + wide;
+            const spare = Math.max(0, total - W);
+            const RAIL = 84;
+
+            const EVERY = 4.2; // at each model
+            const FORGET = 1.4; // from working to untrained
+            const ROUND = 1.4; // one round of training; it knows its job after five
+            const LAST = 10; // the light waits while the final model trains
+            const BACK = 5; // and then travels back
+            const end = eras.length * EVERY;
+            const loop = end + LAST + BACK;
+
+            // Where the light is, counted in models
+            const light = now => {
+                if (now >= end) return (eras.length - 1) * (1 - ease((now - end - LAST) / (BACK - 0.2)));
+                const step = Math.floor(now / EVERY);
+                return step ? step - 1 + ease((now - step * EVERY) / 0.7) : 0;
             };
+
+            const train = (model, age, lit) => {
+                const beat = Math.max(0, age - FORGET) / ROUND;
+                model.learn(beat ? clamp(beat / 5) : 1 - ease((age - 0.45) / (FORGET - 0.45)), beat, lit);
+            };
+
+            const scene = t => {
+                const now = t % loop;
+                const g = light(now);
+                const near = eras.map((_, n) => Math.max(0, 1 - Math.abs(g - n)));
+                let edge = 0;
+                const places = near.map(k => { const w = mix(room, wide, k); edge += w; return edge - w / 2; });
+                const left = Math.min(eras.length - 2, Math.floor(g));
+                const at = mix(places[left], places[left + 1], g - left);
+                // Slides along with the light, keeping the models just behind it in view
+                const camera = Math.min(spare, Math.max(0, at - W * 0.72));
+
+                line([[places[0] - camera, RAIL], [places.at(-1) - camera, RAIL]], 0, 0.8);
+                if (g > 0) line([[places[0] - camera, RAIL], [at - camera, RAIL]], 1, 1, 1.8);
+
+                const plain = radius;
+                eras.forEach((model, n) => {
+                    const x = places[n] - camera;
+                    // Out when the light arrives, gone once it has passed on the way back
+                    const here = ease((g - n + 0.7) / 0.5);
+                    const shown = here * (spare ? ease((Math.min(x, W - x) + room * 0.1) / (room * 0.5)) : 1);
+                    if (shown <= 0) return;
+                    const size = mix(usual, BIG, near[n]) * mix(0.6, 1, here);
+                    const lit = mix(0.75, 1, near[n]);
+                    const working = now - n * EVERY - (n ? 0.45 : 0);
+                    const training = now - (n + 1) * EVERY - 0.1;
+
+                    radius = 2;
+                    ctx.save();
+                    ctx.translate(x, RAIL - 9 - 26 * size); // standing on the track
+                    ctx.scale(size, size);
+                    // The first model is still training when the light comes back to it
+                    const again = n === 0 && t > loop ? 1 - ease(now / 0.5) : 0;
+                    const swap = ease(training / 0.5);
+                    if (again > 0) { present = shown * again; train(model, training + loop, lit); }
+                    if (swap < 1) { present = shown * (1 - swap) * (1 - again); model.use(clamp(working / (EVERY - 0.7)), lit); }
+                    if (swap > 0) { present = shown * swap; train(model, training, lit); }
+                    ctx.restore();
+                    radius = plain;
+                    present = shown;
+                    dot(x, RAIL, 1, 1.7);
+                    // Turns for as long as the model is training
+                    if (swap > 0) line(arc(x, RAIL, mix(5.5, 7.4, near[n]), t * 3, t * 3 + TURN * 0.4), 1, 1.1, 1.5);
+                });
+                present = 1;
+                dot(at - camera, RAIL, 1, 2.6);
+            };
+            scene.still = end + LAST - 0.4; // every model out
+            return scene;
         },
 
         // One recurrent network acting out, in turn, the reasons it fails
@@ -312,58 +773,353 @@ document.addEventListener('DOMContentLoaded', () => {
             };
         },
 
-        // Skill bars rising and falling, their tops joined by one line
+        // Underfitting and overfitting. One model is fitted to noisy points: too stiff at first,
+        // then about right, then so flexible that it learns the noise and misses new points.
+        // The fits are real: a smoothing spline, from a straight line to one through every point.
         skills() {
-            const columns = Math.floor(W / 26);
-            return t => {
-                const tops = [];
-                for (let c = 0; c < columns; c++) {
-                    const level = 0.58 + 0.26 * Math.sin(t * 1.1 + c * 0.55) + 0.12 * Math.sin(t * 1.9 + c * 1.3);
-                    const x = (c + 0.5) * W / columns;
-                    for (let r = 0; r < 8; r++) dot(x, 86 - r * 9.6 * level);
-                    tops.push([x, 86 - 8 * 9.6 * level]);
+            const plot = W > 900 ? 190 : 0; // room for the error chart
+            const field = W - plot;
+            let seed = 11;
+            const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+            const truth = x => 46 + 21 * Math.sin(x / 52);
+            // Noise spread evenly over its range, so few points are as noisy as many
+            const NOISE = 38;
+            let drawn = 0;
+            const sample = x => [x, truth(x) + ((++drawn * 0.618) % 1 - 0.5) * NOISE];
+            const count = Math.max(12, Math.round(field / 21));
+            const gap = (field - 16) / (count - 1);
+            const seen = Array.from({ length: count }, (_, n) => sample(8 + (n + (n && n < count - 1 ? (random() - 0.5) * 0.8 : 0)) * gap));
+            const unseen = Array.from({ length: Math.floor(count / 2) }, (_, n) => sample(8 + (n * 2 + 0.5 + random() * 0.4) * gap));
+
+            // Smoothing spline (Reinsch): returns its height and bend at every point it was given
+            const steps = seen.slice(1).map(([x], n) => x - seen[n][0]);
+            const inner = count - 2;
+            const second = Array.from({ length: inner }, (_, j) => [[j, 1 / steps[j]], [j + 1, -1 / steps[j] - 1 / steps[j + 1]], [j + 2, 1 / steps[j + 1]]]);
+            function fit(stiffness) {
+                const rows = second.map((a, i) => {
+                    const cells = new Array(inner + 1).fill(0);
+                    for (let j = Math.max(0, i - 2); j <= Math.min(inner - 1, i + 2); j++) {
+                        for (const [p, u] of a) for (const [q, v] of second[j]) if (p === q) cells[j] += stiffness * u * v;
+                    }
+                    cells[i] += (steps[i] + steps[i + 1]) / 3;
+                    if (i) cells[i - 1] += steps[i] / 6;
+                    if (i < inner - 1) cells[i + 1] += steps[i + 1] / 6;
+                    cells[inner] = a.reduce((sum, [p, u]) => sum + u * seen[p][1], 0);
+                    return cells;
+                });
+                // Only two cells either side of the diagonal are ever filled
+                for (let i = 0; i < inner; i++) for (let k = i + 1; k <= Math.min(inner - 1, i + 2); k++) {
+                    const share = rows[k][i] / rows[i][i];
+                    for (let j = i; j <= Math.min(inner - 1, i + 2); j++) rows[k][j] -= share * rows[i][j];
+                    rows[k][inner] -= share * rows[i][inner];
                 }
-                line(tops, 1, 0.75);
-                tops.forEach(([x, y]) => dot(x, y, 1, 1.45));
+                const bend = new Array(count).fill(0);
+                for (let i = inner - 1; i >= 0; i--) {
+                    let sum = rows[i][inner];
+                    for (let j = i + 1; j <= Math.min(inner - 1, i + 2); j++) sum -= rows[i][j] * bend[j + 1];
+                    bend[i + 1] = sum / rows[i][i];
+                }
+                const height = seen.map(([, y]) => y);
+                second.forEach((a, j) => a.forEach(([p, u]) => { height[p] -= stiffness * u * bend[j + 1]; }));
+                return x => {
+                    let n = 0;
+                    while (n < count - 2 && x > seen[n + 1][0]) n++;
+                    const b = (x - seen[n][0]) / steps[n];
+                    const a = 1 - b;
+                    return a * height[n] + b * height[n + 1] + ((a ** 3 - a) * bend[n] + (b ** 3 - b) * bend[n + 1]) * steps[n] ** 2 / 6;
+                };
+            }
+
+            const LEVELS = 40;
+            const xs = Array.from({ length: Math.round((field - 16) / 3) + 1 }, (_, k, n = Math.round((field - 16) / 3)) => 8 + k / n * (field - 16));
+            const spread = misses => misses.reduce((sum, d) => sum + d * d, 0) / misses.length;
+            const fits = Array.from({ length: LEVELS }, (_, k) => {
+                const f = fit(k === LEVELS - 1 ? 0 : 10 ** (9.5 - k / (LEVELS - 1) * 8));
+                return {
+                    curve: xs.map(f), onSeen: seen.map(([x]) => f(x)), onUnseen: unseen.map(([x]) => f(x)),
+                    seenError: Math.sqrt(spread(seen.map(([x, y]) => f(x) - y))),
+                    // What to expect on any new point: distance from the truth, plus the noise
+                    unseenError: Math.sqrt(spread(xs.map(x => f(x) - truth(x))) + NOISE ** 2 / 12)
+                };
+            });
+            const last = LEVELS - 1;
+            const best = fits.reduce((b, f, k) => (f.unseenError < fits[b].unseenError ? k : b), 0);
+
+            // [seconds, flexibility at the end]: hold, bend, hold, bend...
+            const plan = [[2.6, 0], [2.2, best], [2.6, best], [2.4, last], [3.8, last], [1.8, best], [1.6, best], [1.6, 0]];
+            const loop = plan.reduce((sum, [length]) => sum + length, 0);
+            // Bends anything near the top or bottom edge gently back into view
+            const inside = y => {
+                const off = Math.abs(y - 46);
+                return off < 34 ? y : 46 + Math.sign(y - 46) * (34 + 8 * Math.tanh((off - 34) / 8));
             };
+
+            const scene = t => {
+                let now = t % loop;
+                let from = 0;
+                let level = 0;
+                for (const [length, to] of plan) {
+                    if (now < length) { level = mix(from, to, ease(now / length)); break; }
+                    now -= length;
+                    from = to;
+                }
+                const k = Math.min(last - 1, Math.floor(level));
+                const part = level - k;
+                const between = (key, n) => mix(fits[k][key][n], fits[k + 1][key][n], part);
+                const wrong = level < best ? ease((best - level) / best * 1.6 - 0.3) : ease((level - best) / (last - best) * 1.6 - 0.3);
+
+                // How far each point is from the model, in red once it is a real miss
+                const miss = ([x, y], at) => {
+                    const off = Math.abs(at - y);
+                    line([[x, inside(y)], [x, inside(at)]], 0, 1.2);
+                    accent = bad;
+                    line([[x, inside(y)], [x, inside(at)]], ease((off - 7) / 9) * wrong, off > 7 ? 1 : 0, 1.4);
+                    accent = normal;
+                };
+                seen.forEach((p, n) => miss(p, between('onSeen', n)));
+                unseen.forEach((p, n) => miss(p, between('onUnseen', n)));
+
+                const curve = xs.map((x, n) => [x, inside(between('curve', n))]);
+                line(curve, 1, 1.3 * (1 - wrong), 2.4);
+                accent = bad;
+                line(curve, 1, 1.3 * wrong, 2.4);
+                accent = normal;
+
+                // Points it learns from are solid; new ones are open
+                seen.forEach(([x, y], n) => dot(x, inside(y), 0.25 + 0.75 * (1 - ease(Math.abs(between('onSeen', n) - y) / 7)), 1.35));
+                unseen.forEach(([x, y]) => {
+                    const open = Array.from({ length: 13 }, (_, c) => [x + Math.cos(c / 12 * TURN) * radius * 1.7, inside(y) + Math.sin(c / 12 * TURN) * radius * 1.7]);
+                    line(open, 0, 3, 1.3);
+                });
+
+                // Error on the points it learned from keeps falling; on new points it turns back up
+                if (!plot) return;
+                const x0 = field + 26;
+                const across = v => x0 + 8 + v / last * (plot - 44);
+                const most = Math.max(...fits.map(f => Math.max(f.seenError, f.unseenError)));
+                const up = v => 84 - v / most * 70;
+                line([[x0, 6], [x0, 88], [W - 4, 88]]);
+                line([[across(best), 10], [across(best), 88]], 0, 0.7);
+                line(fits.map((f, n) => [across(n), up(f.seenError)]), 0, 1.8, 1.5);
+                line(fits.map((f, n) => [across(n), up(f.unseenError)]), 0.55, 1.2, 1.5);
+                const [x, a, b] = [across(level), ...['seenError', 'unseenError'].map(key => up(mix(fits[k][key], fits[k + 1][key], part)))];
+                line([[x, a], [x, b]], 0, 1.4);
+                dot(x, a, 0.3, 1.5);
+                dot(x, b, 1, 2 * (1 - wrong));
+                accent = bad;
+                dot(x, b, 1, 2 * wrong);
+                accent = normal;
+            };
+            scene.still = 12; // memorising the noise
+            return scene;
         },
 
-        // A chain of seals, ticked one after another
+        // A seq2seq model and its limits. Words are shapes: the encoder packs them into z,
+        // which never grows, and the decoder has nothing but z to write from.
         certifications() {
-            const seals = Math.max(4, Math.floor(W / 96));
-            const step = Math.min(0.55, 3.2 / seals);
-            const loop = seals * step + 3.6;
-            const corners = [[-11, 1], [-3, 9], [13, -9]];
-            return t => {
-                const now = t % loop - 0.7;
-                const leaving = 1 - ease((now - loop + 1.3) / 0.5);
-                for (let s = 0; s < seals; s++) {
-                    const x = (s + 0.5) * W / seals;
-                    const age = now - s * step;
-                    const done = ease(age / 0.35) * leaving;
-                    const stamp = bump(age - 0.4, 0.2);
-                    const ring = 26 + stamp * 5;
-                    // The link to the next seal fills once this one is done
-                    if (s < seals - 1) {
-                        const from = x + 31;
-                        const length = W / seals - 62;
-                        const links = Math.max(2, Math.round(length / 8));
-                        line([[from, 46], [from + length, 46]]);
-                        for (let k = 0; k < links; k++) {
-                            const lit = ease((age - 0.2 - k / links * step) / 0.15) * leaving;
-                            dot(from + (k + 0.5) / links * length, 46, lit, 0.9 + lit * 0.2);
+            const roomy = canvas.clientHeight >= 56;
+            const MID = 50;
+            const IN = 83;
+            const OUT = 13;
+            const mid = W / 2;
+            const half = roomy ? 14 : 16; // half the width of z
+            const top = roomy ? 22 : 30;
+            const bottom = 78;
+            const size = Math.max(6.2, Math.min(7.4, unit(2.8)));
+            const room = roomy ? 4 : 3; // how many words z can hold
+            const side = mid - 16 - half - 32;
+            const count = Math.max(room + 1, Math.floor(side / 50) + 1);
+            const gap = side / (count - 1);
+            const encoder = Array.from({ length: count }, (_, n) => 16 + n * gap);
+            const decoder = Array.from({ length: count }, (_, n) => mid + half + 32 + n * gap);
+            const slot = s => top + (bottom - top) * (s + 0.5) / room;
+
+            const polygon = (corners, turn = 0, inner = 1) => Array.from({ length: corners }, (_, k) => {
+                const angle = turn + k / corners * TURN;
+                const r = k % 2 ? inner : 1;
+                return [Math.sin(angle) * r, -Math.cos(angle) * r];
+            });
+            const shapes = [polygon(20), polygon(3), polygon(4, TURN / 8), polygon(10, 0, 0.42), polygon(4), polygon(8, TURN / 8, 0.38), polygon(6)];
+            function word(n, x, y, lit = 1, grow = 1) {
+                ctx.beginPath();
+                shapes[n % shapes.length].forEach(([px, py]) => ctx.lineTo(x + px * size * grow, y + py * size * grow));
+                ctx.closePath();
+                if (lit < 1) { ctx.globalAlpha = 0.5 * present * (1 - lit); ctx.fillStyle = muted; ctx.fill(); }
+                if (lit > 0) { ctx.globalAlpha = present * lit; ctx.fillStyle = accent; ctx.fill(); }
+            }
+            const glow = (x, lit) => { if (lit > 0.02) ring(x, MID, 11.5, lit, 0.95 + lit * 0.2); };
+            const wrongly = drawing => { accent = bad; drawing(); accent = normal; };
+            const missing = (x, y, lit) => lit > 0.02 && wrongly(() => ring(x, y, size - 0.5, lit, 0.7, 9));
+            const vessel = (lit, shake = 0) => {
+                const x = mid + shake;
+                line([[x - half, top], [x + half, top], [x + half, bottom], [x - half, bottom], [x - half, top]], lit, 1.3, 1.6);
+            };
+            const holding = (lit = 1) => { for (let s = 0; s < room; s++) word(count - 1 - s, mid, slot(s), lit); };
+            // What the decoder writes is also what it reads next
+            const feedback = (n, lit) => n < count - 1 && line([[decoder[n] + size + 2, OUT + 3], [decoder[n + 1] - 9, MID - 11]], lit);
+            const write = (n, lit) => {
+                glow(decoder[n], lit);
+                line([[decoder[n], MID - 13], [decoder[n], OUT + size + 3]], lit);
+                feedback(n, lit);
+            };
+
+            // A sentence of `words` words read into z, then written back out of it
+            function translate(words, reading, writing) {
+                const each = reading / words;
+                const first = count - words;
+                const leaves = i => 0.2 + i * each + 0.3;
+                const arrives = i => leaves(i) + (words - i) * each * 0.35 + 0.2;
+                const begins = arrives(words - 1) + 0.5;
+                const lost = Math.max(0, words - room);
+                const act = (now, t) => {
+                    const forced = lost ? clamp((now - arrives(room)) / 0.3) * (1 - ease((now - begins + 0.2) / 0.4)) : 0;
+                    vessel(ease((now - arrives(0)) / 0.3) * (1 - forced), Math.sin(t * 42) * 1.3 * forced);
+                    if (forced > 0) wrongly(() => vessel(forced, Math.sin(t * 42) * 1.3));
+                    for (let i = 0; i < words; i++) {
+                        const n = first + i;
+                        const x = encoder[n];
+                        const up = ease((now - leaves(i) + 0.3) / 0.3);
+                        if (up <= 0) continue;
+                        glow(x, bump(now - leaves(i), 0.3));
+                        word(n, x, IN, up);
+                        const along = clamp((now - leaves(i)) / (arrives(i) - leaves(i)));
+                        if (along < 1) { word(n, mix(x, mid - half, along), mix(IN, MID, up)); continue; }
+                        // Every later word pushes this one further down, and in the end out
+                        let place = 0;
+                        for (let j = i + 1; j < words; j++) place += ease((now - arrives(j)) / 0.2);
+                        const settled = ease((now - arrives(i)) / 0.2);
+                        const sx = mix(mid - half, mid, settled);
+                        const sy = mix(MID, slot(Math.min(place, room - 1)), settled);
+                        if (place <= room - 1) { word(n, sx, sy); continue; }
+                        const fall = clamp((now - arrives(i + room)) / 0.8);
+                        if (fall < 1) wrongly(() => word(n, sx + Math.sin(n * 2.4) * 16 * fall, sy + 30 * fall * fall, 1 - fall, 1 - fall * 0.3));
+                    }
+                    for (let k = 0; k < words; k++) {
+                        const age = now - begins - k * writing / words;
+                        if (age <= 0) break;
+                        const lit = ease(age / 0.25);
+                        if (k < lost) {
+                            wrongly(() => write(k, lit * 0.85));
+                            missing(decoder[k], OUT, lit);
+                        } else {
+                            write(k, lit);
+                            word(first + k, decoder[k], mix(MID, OUT, lit), lit);
                         }
                     }
-                    for (let k = 0; k < 20; k++) {
-                        const angle = k / 20 * TURN + t * 0.25;
-                        dot(x + Math.cos(angle) * ring, 46 + Math.sin(angle) * ring, stamp * 0.9, 1 + stamp * 0.4);
+                };
+                return [begins + writing + 1.3, act];
+            }
+
+            const forgotten = count - room;
+            const looks = Math.min(forgotten, 5);
+            const EVERY = Math.max(0.9, 2.4 / looks);
+
+            const acts = [
+                // A short sentence fits in z and comes out whole
+                translate(room - 1, 1.1, 1),
+                // A long one does not: z stays the same size, so the early words are lost
+                translate(count, 3, 2.4),
+                // The decoder cannot look back at the word it needs: z is in the way
+                [looks * EVERY + 0.8, now => {
+                    vessel(1);
+                    holding();
+                    for (let k = 0; k < looks; k++) {
+                        const age = (now - 0.3 - k * EVERY) * 0.9 / EVERY;
+                        if (age <= 0) break;
+                        const n = Math.round(k * (forgotten - 1) / Math.max(1, looks - 1));
+                        const fade = 1 - ease((age - 0.75) / 0.35);
+                        const reach = ease(age / 0.45);
+                        const from = decoder[n];
+                        const to = mid + half + 4;
+                        const at = s => [
+                            (1 - s) ** 2 * from + 2 * s * (1 - s) * mix(to, from, 0.4) + s * s * to,
+                            (1 - s) ** 2 * (MID + 13) + 2 * s * (1 - s) * 104 + s * s * 68
+                        ];
+                        if (fade <= 0) continue;
+                        glow(from, fade);
+                        word(n, encoder[n], IN, fade, 1 + 0.35 * fade);
+                        const path = Array.from({ length: 21 }, (_, s) => at(s / 20 * reach));
+                        const stopped = ease((age - 0.4) / 0.12);
+                        line(path, 1, 1.2 * fade * (1 - stopped));
+                        if (reach < 1) dot(...at(reach), 1, 1.6);
+                        wrongly(() => {
+                            line(path, 1, 1.2 * fade * stopped);
+                            line([[mid + half, top], [mid + half, bottom]], 1, 1.4 * fade * stopped, 3.2);
+                        });
+                        missing(from, OUT, stopped * fade);
                     }
-                    for (let k = 0; k <= 10; k++) {
-                        const [a, b, part] = k < 4 ? [corners[0], corners[1], k / 4] : [corners[1], corners[2], (k - 4) / 6];
-                        dot(x + mix(a[0], b[0], part), 46 + mix(a[1], b[1], part), 1, ease(done * 2.5 - k * 0.14) * 1.35);
+                }],
+                // One wrong word is fed back in, and everything after it goes wrong too
+                [5, (now, t) => {
+                    const slip = Math.max(1, Math.min(room, Math.floor(count * 0.35)));
+                    vessel(1);
+                    holding();
+                    for (let k = 0; k < count; k++) {
+                        const lit = ease((now - 0.3 - k * 3 / count) / 0.25);
+                        if (lit <= 0) break;
+                        if (k < slip) { write(k, lit); word(forgotten + k, decoder[k], mix(MID, OUT, lit), lit); continue; }
+                        const worse = (k - slip + 1) / (count - slip);
+                        wrongly(() => {
+                            write(k, lit);
+                            word(forgotten + k * 3 + 1, decoder[k] + Math.sin(t * 38 + k) * worse * 1.8, mix(MID, OUT, lit), lit);
+                        });
                     }
-                }
+                }],
+                // Learning has to come back the same long way, and hardly reaches the first words
+                [4.8, now => {
+                    const hops = count * 2 - 1;
+                    const head = (now - 0.2) / 3.4 * hops;
+                    const left = hop => 0.07 ** (hop / hops);
+                    decoder.forEach((x, n) => glow(x, ease((head - (count - 1 - n) + 0.3) * 3) * left(count - 1 - n)));
+                    encoder.forEach((x, n) => {
+                        const hop = hops - n;
+                        const lit = ease((head - hop + 0.3) * 3) * left(hop);
+                        glow(x, lit);
+                        if (lit > 0.02) word(n, x, IN, lit);
+                    });
+                    for (let hop = 0; hop < hops && head > hop; hop++) {
+                        const part = clamp(head - hop);
+                        const strength = left(hop);
+                        if (hop === count - 1) {
+                            // Through z
+                            line([[decoder[0] - 13, MID], [mix(decoder[0] - 13, encoder[count - 1] + 13, part), MID]], 1, 1.25 * strength);
+                            vessel(part * strength);
+                            continue;
+                        }
+                        const chain = hop < count - 1 ? decoder : encoder;
+                        const n = hop < count - 1 ? count - 1 - hop : hops - hop;
+                        hopBack(chain[n], chain[n - 1], MID, 5 + 20 * strength, part, strength);
+                    }
+                }]
+            ];
+            const starts = acts.map((_, k) => acts.slice(0, k).reduce((sum, [length]) => sum + length, 0));
+            const loop = starts.at(-1) + acts.at(-1)[0];
+
+            const scene = t => {
+                const now = t % loop;
+                const n = starts.filter(s => s <= now).length - 1;
+                const [length, act] = acts[n];
+                const age = now - starts[n];
+
+                [encoder, decoder].forEach(chain => chain.forEach((x, k) => {
+                    ring(x, MID, 11.5);
+                    if (k < count - 1) line([[x + 13, MID], [x + gap - 13, MID]]);
+                }));
+                encoder.forEach((x, k) => {
+                    line([[x, IN - size - 2], [x, MID + 13]]);
+                    word(k, x, IN, 0);
+                });
+                line([[encoder[count - 1] + 13, MID], [mid - half, MID]]);
+                line([[mid + half, MID], [decoder[0] - 13, MID]]);
+                vessel(0);
+                text('z', mid, roomy ? 10 : 14, { lit: 1, size: unit(roomy ? 17 : 11), style: 'italic' });
+
+                present = ease(age / 0.25) * (1 - ease((age - length + 0.3) / 0.3));
+                act(age, t);
+                present = 1;
             };
+            scene.still = starts[2] - 0.8; // the long sentence, with its early words missing
+            return scene;
         },
 
         // Training a recurrent network: forward through time, back through time (BPTT),
@@ -641,6 +1397,7 @@ document.addEventListener('DOMContentLoaded', () => {
     };
 
     const page = path.split('/').pop().replace('.html', '') || 'index';
+    canvas.classList.toggle('tall', page === 'index');
     let draw = null;
 
     function resize() {
