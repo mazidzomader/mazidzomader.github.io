@@ -68,6 +68,639 @@ async function updateIntroStats() {
     }
 }
 
+// ── Animated drawing beside the page title ───────────────
+// Fills the space from the title to the page edge, with a different scene per page.
+// Scenes work in units: 92 tall, and as wide as the space allows. More width means
+// more of the scene at the same size, never a stretched one.
+document.addEventListener('DOMContentLoaded', () => {
+    const title = document.querySelector('.content > .pgTitle');
+    if (!title) return;
+
+    const H = 92;
+    const TURN = Math.PI * 2;
+    const clamp = v => Math.min(1, Math.max(0, v));
+    const ease = v => { const k = clamp(v); return k * k * (3 - 2 * k); };
+    const mix = (a, b, k) => a + (b - a) * k;
+    const bump = (v, width) => Math.exp(-((v / width) ** 2));
+
+    const canvas = document.createElement('canvas');
+    canvas.className = 'latent';
+    canvas.setAttribute('aria-hidden', 'true');
+    const ctx = canvas.getContext('2d');
+
+    const row = document.createElement('div');
+    row.className = 'title-row';
+    title.replaceWith(row);
+    row.append(title, canvas);
+
+    let W = 0;
+    let scale = 1;
+    let radius = 2;
+    let muted = '';
+    let accent = ''; // colour of whatever is lit: `normal`, or `bad` when things go wrong
+    let normal = '';
+    let bad = '';
+    let present = 1; // fades whatever is being drawn in and out
+
+    // `lit` runs from 0 (grey) to 1 (accent)
+    function dot(x, y, lit = 0, size = 1) {
+        if (size <= 0.02) return;
+        ctx.beginPath();
+        ctx.arc(x, y, radius * size, 0, TURN);
+        if (lit < 1) { ctx.globalAlpha = 0.42 * present * (1 - lit); ctx.fillStyle = muted; ctx.fill(); }
+        if (lit > 0) { ctx.globalAlpha = 0.95 * present * lit; ctx.fillStyle = accent; ctx.fill(); }
+    }
+
+    function line(points, lit = 0, strength = 1, width = 1.1) {
+        ctx.beginPath();
+        points.forEach(([x, y], n) => (n ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+        ctx.lineWidth = width;
+        ctx.lineJoin = 'round';
+        if (lit < 1) { ctx.globalAlpha = clamp(0.3 * strength * (1 - lit)) * present; ctx.strokeStyle = muted; ctx.stroke(); }
+        if (lit > 0) { ctx.globalAlpha = clamp(0.75 * strength * lit) * present; ctx.strokeStyle = accent; ctx.stroke(); }
+    }
+
+    function ring(x, y, r, lit = 0, size = 0.95, dots = 14) {
+        for (let k = 0; k < dots; k++) dot(x + Math.cos(k / dots * TURN) * r, y + Math.sin(k / dots * TURN) * r, lit, size);
+    }
+
+    // Real pixels in scene units, so symbols stay readable when the drawing is small
+    const unit = px => px * H / (canvas.clientHeight || H);
+
+    function text(words, x, y, { lit, size, style = '' }) {
+        ctx.font = `${style} ${size}px "STIX Two Text", serif`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        if (lit < 1) { ctx.globalAlpha = 0.75 * (1 - lit); ctx.fillStyle = muted; ctx.fillText(words, x, y); }
+        if (lit > 0) { ctx.globalAlpha = lit; ctx.fillStyle = accent; ctx.fillText(words, x, y); }
+    }
+
+    // A gradient hopping one state back: drawn up to `reach`, with an arrow head on arrival
+    function hopBack(from, to, y, height, reach, strength) {
+        const at = k => [mix(from - 4, to + 4, k), y - 12 - Math.sin(k * Math.PI) * height];
+        line(Array.from({ length: 21 }, (_, k) => at(k / 20 * reach)), 1, 1.25 * strength);
+        if (reach < 1) { dot(...at(reach), 1, 0.6 + strength); return; }
+        const [x, end] = at(1);
+        line([[x + 1, end - 6], [x, end], [x + 6, end - 3]], 1, 1.25 * strength);
+    }
+
+    // Each scene prepares itself for the current width and returns a function of time
+    const scenes = {
+        // Clusters of related points; arcs connect one cluster to another
+        index() {
+            let seed = 7;
+            const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+            const spread = () => random() + random() + random() - 1.5;
+            const count = Math.max(5, Math.floor(W / 62));
+            const levels = [60, 34, 66, 40, 62, 32, 56];
+            const clusters = Array.from({ length: count }, (_, c) => {
+                const x = (c + 0.5) * W / count;
+                const y = levels[c % 7];
+                const points = Array.from({ length: 14 }, () => [spread() * 19, spread() * 17]);
+                // Each point is joined to its nearest neighbour already in the cluster
+                const joins = points.slice(1).map((p, n) => {
+                    const near = points.slice(0, n + 1).map((q, m) => [Math.hypot(p[0] - q[0], p[1] - q[1]), m]);
+                    return [n + 1, near.sort((a, b) => a[0] - b[0])[0][1]];
+                });
+                return { x, y, points, joins };
+            });
+            const EVERY = 2.6;
+            const pairs = Math.max(1, Math.round(count / 7));
+            const pick = (n, p) => {
+                const zone = count / pairs;
+                const a = Math.floor(p * zone + (n * 2 + p) % Math.max(1, zone - 2));
+                return [a, Math.min(count - 1, a + 2 + (n + p) % 2)];
+            };
+            return t => {
+                const n = Math.floor(t / EVERY);
+                const now = t % EVERY;
+                const lit = new Array(count).fill(0);
+                for (let p = 0; p < pairs; p++) {
+                    const [a, b] = pick(n, p);
+                    const fade = 1 - ease((now - 2.1) / 0.5);
+                    const reach = ease((now - 0.3) / 0.8);
+                    lit[a] = Math.max(lit[a], ease(now / 0.4) * fade);
+                    lit[b] = Math.max(lit[b], ease((now - 0.95) / 0.4) * fade);
+                    const from = clusters[a];
+                    const to = clusters[b];
+                    const lift = Math.min(34, (from.y + to.y) / 2 - 5);
+                    const arc = [];
+                    for (let k = 0; k <= 24; k++) {
+                        const s = k / 24 * reach;
+                        arc.push([mix(from.x, to.x, s), mix(from.y, to.y, s) - Math.sin(s * Math.PI) * lift]);
+                    }
+                    if (reach > 0) line(arc, 1, fade);
+                    if (reach > 0 && reach < 1) dot(...arc[24], 1, 1.5);
+                }
+                clusters.forEach((cluster, c) => {
+                    const at = cluster.points.map(([x, y], i) => [
+                        cluster.x + x * (1 + lit[c] * 0.12) + Math.sin(t * 0.8 + i + c) * 1.4,
+                        cluster.y + y * (1 + lit[c] * 0.12) + Math.cos(t * 0.7 + i * 2 + c) * 1.4
+                    ]);
+                    cluster.joins.forEach(([i, j]) => line([at[i], at[j]], lit[c]));
+                    at.forEach(([x, y]) => dot(x, y, lit[c], 1 + lit[c] * 0.25));
+                });
+            };
+        },
+
+        // One recurrent network acting out, in turn, the reasons it fails
+        about() {
+            const count = Math.max(5, Math.floor(W / 84));
+            const gap = (W - 48) / (count - 1);
+            const MID = 54;
+            const cells = Array.from({ length: count }, (_, n) => 22 + n * gap);
+            const end = cells[count - 1];
+            const EVERY = 4;
+            const blob = (x, r, lit = 1) => dot(x, MID, lit, r / radius);
+
+            const reasons = [
+                // Each state waits for the one before it
+                [false, p => {
+                    const head = p / 0.92 * count;
+                    cells.forEach((x, n) => {
+                        const active = head >= n && head < n + 1;
+                        ring(x, MID, active ? 13 : 11.5, active ? 1 : 0);
+                        if (active) { blob(x, 5); line([[x, 88], [x, MID + 14]], 1); dot(x, 88, 1, 1.4); }
+                        // Still waiting
+                        if (head < n) for (let k = -1; k <= 1; k++) dot(x + k * 6, MID - 24, 0, 0.7 + 0.5 * bump(p * 24 % 3 - 1 - k, 0.7));
+                    });
+                }],
+                // What the first word said is diluted at every step
+                [false, p => {
+                    const head = p / 0.8 * (count - 1);
+                    line([[cells[0], 88], [cells[0], MID + 14]], 1);
+                    dot(cells[0], 88, 1, 1.6);
+                    cells.forEach((x, n) => {
+                        const kept = 0.68 ** n;
+                        const here = ease((head - n + 0.3) * 3);
+                        ring(x, MID, 11.5, here * kept);
+                        if (here > 0) blob(x, 9 * kept * here, Math.max(0.35, kept));
+                    });
+                    const n = Math.min(count - 2, Math.floor(head));
+                    const k = head - n;
+                    if (k < 1) dot(cells[n] + 13 + k * (gap - 26), MID, 1, 2.6 * 0.68 ** head + 0.3);
+                }],
+                // The gradient shrinks with every hop back
+                [false, p => {
+                    const head = p / 0.8 * (count - 1);
+                    cells.forEach((x, n) => {
+                        const hop = count - 1 - n;
+                        const left = 0.66 ** hop;
+                        ring(x, MID, 11.5, ease((head - hop + 0.2) * 4) * left);
+                        if (head >= hop) blob(x, 8 * left);
+                    });
+                    for (let hop = 0; hop < count - 1 && head > hop; hop++) {
+                        const left = 0.7 ** hop;
+                        hopBack(cells[count - 1 - hop], cells[count - 2 - hop], MID, 5 + 27 * left, clamp(head - hop), left);
+                    }
+                }],
+                // Or it grows with every hop, until training breaks
+                [true, (p, t) => {
+                    const head = p / 0.8 * (count - 1);
+                    cells.forEach((x, n) => {
+                        const hop = count - 1 - n;
+                        const grown = hop / (count - 1);
+                        const on = head >= hop ? 1 : 0;
+                        const shake = on * grown * 3.2;
+                        const sx = x + Math.sin(t * 41 + n) * shake;
+                        ring(sx, MID + Math.cos(t * 37 + n * 2) * shake, 11.5 + on * grown * 7, on * (0.35 + grown * 0.65), 0.95 + on * grown * 0.6);
+                        if (on) blob(sx, 1.5 + grown * 11);
+                    });
+                    for (let hop = 0; hop < count - 1 && head > hop; hop++) {
+                        const grown = (hop + 1) / (count - 1);
+                        hopBack(cells[count - 1 - hop], cells[count - 2 - hop], MID, 6 + 30 * grown, clamp(head - hop), 0.3 + 0.7 * grown);
+                    }
+                }],
+                // The whole sequence has to fit in the last state
+                [false, (p, t) => {
+                    let arrived = 0;
+                    cells.forEach((x, n) => {
+                        if (n === count - 1) return;
+                        const k = ease((p - 0.05 - (count - 1 - n) / count * 0.3) / 0.35);
+                        ring(x, MID, 11.5, 1 - k);
+                        if (k < 1) blob(mix(x, end, k), 4.5); else arrived++;
+                    });
+                    const full = arrived / (count - 1);
+                    const strain = full > 0.6 ? (full - 0.6) * 4 : 0;
+                    ring(end + Math.sin(t * 40) * strain, MID, 11.5 + full * 3, 1, 1 + full * 0.3);
+                    blob(end, 3 + full * 9);
+                    // What does not fit is lost
+                    accent = bad;
+                    if (p > 0.62) for (let k = 0; k < 7; k++) {
+                        const fall = ((p - 0.62) * 3.2 + k / 7) % 1;
+                        dot(end + (k - 3) * (5 + fall * 5), MID + 16 + fall * 26, 1, 1.3 * (1 - fall));
+                    }
+                }]
+            ];
+
+            return t => {
+                const n = Math.floor(t / EVERY) % reasons.length;
+                const p = t % EVERY / EVERY;
+                const [broken, act] = reasons[n];
+                cells.forEach((x, c) => {
+                    line([[x, 88], [x, MID + 13]]);
+                    dot(x, 88, 0, 1.2);
+                    if (c === count - 1) return;
+                    const beads = Math.max(3, Math.round((gap - 28) / 8));
+                    line([[x + 13, MID], [x + gap - 13, MID]]);
+                    for (let k = 0; k < beads; k++) dot(x + mix(13, gap - 13, (k + 0.5) / beads), MID, 0, 0.75);
+                });
+                if (broken) accent = bad;
+                present = ease(p / 0.05) * (1 - ease((p - 0.93) / 0.07));
+                act(p, t);
+                present = 1;
+            };
+        },
+
+        // Skill bars rising and falling, their tops joined by one line
+        skills() {
+            const columns = Math.floor(W / 26);
+            return t => {
+                const tops = [];
+                for (let c = 0; c < columns; c++) {
+                    const level = 0.58 + 0.26 * Math.sin(t * 1.1 + c * 0.55) + 0.12 * Math.sin(t * 1.9 + c * 1.3);
+                    const x = (c + 0.5) * W / columns;
+                    for (let r = 0; r < 8; r++) dot(x, 86 - r * 9.6 * level);
+                    tops.push([x, 86 - 8 * 9.6 * level]);
+                }
+                line(tops, 1, 0.75);
+                tops.forEach(([x, y]) => dot(x, y, 1, 1.45));
+            };
+        },
+
+        // A chain of seals, ticked one after another
+        certifications() {
+            const seals = Math.max(4, Math.floor(W / 96));
+            const step = Math.min(0.55, 3.2 / seals);
+            const loop = seals * step + 3.6;
+            const corners = [[-11, 1], [-3, 9], [13, -9]];
+            return t => {
+                const now = t % loop - 0.7;
+                const leaving = 1 - ease((now - loop + 1.3) / 0.5);
+                for (let s = 0; s < seals; s++) {
+                    const x = (s + 0.5) * W / seals;
+                    const age = now - s * step;
+                    const done = ease(age / 0.35) * leaving;
+                    const stamp = bump(age - 0.4, 0.2);
+                    const ring = 26 + stamp * 5;
+                    // The link to the next seal fills once this one is done
+                    if (s < seals - 1) {
+                        const from = x + 31;
+                        const length = W / seals - 62;
+                        const links = Math.max(2, Math.round(length / 8));
+                        line([[from, 46], [from + length, 46]]);
+                        for (let k = 0; k < links; k++) {
+                            const lit = ease((age - 0.2 - k / links * step) / 0.15) * leaving;
+                            dot(from + (k + 0.5) / links * length, 46, lit, 0.9 + lit * 0.2);
+                        }
+                    }
+                    for (let k = 0; k < 20; k++) {
+                        const angle = k / 20 * TURN + t * 0.25;
+                        dot(x + Math.cos(angle) * ring, 46 + Math.sin(angle) * ring, stamp * 0.9, 1 + stamp * 0.4);
+                    }
+                    for (let k = 0; k <= 10; k++) {
+                        const [a, b, part] = k < 4 ? [corners[0], corners[1], k / 4] : [corners[1], corners[2], (k - 4) / 6];
+                        dot(x + mix(a[0], b[0], part), 46 + mix(a[1], b[1], part), 1, ease(done * 2.5 - k * 0.14) * 1.35);
+                    }
+                }
+            };
+        },
+
+        // Training a recurrent network: forward through time, back through time (BPTT),
+        // then a gradient descent step. It nears the optimum, swings around it without
+        // settling, and then the steps overshoot and the loss gets worse again.
+        research() {
+            const plot = W > 900 ? 190 : 0; // room for the loss chart
+            const chain = W - Math.min(W * 0.42, 320) - plot;
+            const count = Math.max(4, Math.floor(chain / 84));
+            const gap = (chain - 34) / (count - 1);
+            const MID = 54;
+            const cells = Array.from({ length: count }, (_, n) => 16 + n * gap);
+            const last = cells[count - 1];
+
+            const left = chain + 26;
+            const span = W - plot - left - 6;
+            const bowl = u => [left + u * span, 86 - 72 * ((u - 0.5) / 0.5) ** 2];
+            const ball = u => { const [x, y] = bowl(u); return [x, y - 5]; };
+            const curve = Array.from({ length: Math.round(span / 5) + 1 }, (_, k, n = Math.round(span / 5)) => bowl(k / n));
+
+            // Where each step lands, and how long the iteration takes
+            const weights = [0.03, 0.2, 0.33, 0.43, 0.55, 0.455, 0.54, 0.465, 0.535, 0.46, 0.56, 0.41, 0.64, 0.29, 0.8, 0.07];
+            const lengths = [3.2, 2.7, 2.2, 1.6, 1.2, 1.1, 1.1, 1.1, 1.1, 1.1, 1.1, 1.1, 1.2, 1.3, 1.5];
+            const starts = lengths.map((_, k) => lengths.slice(0, k).reduce((a, b) => a + b, 0));
+            const loop = starts.at(-1) + lengths.at(-1) + 1.6;
+            const STUCK = 3;
+            const WORSE = 10;
+            const roomy = canvas.clientHeight >= 56;
+
+            return t => {
+                const now = t % loop;
+                const step = starts.filter(s => s <= now).length - 1;
+                // Every iteration plays the same phases, whatever its length
+                const phase = Math.min(2.5, (now - starts[step]) / lengths[step] * 2.5);
+                const leaving = 1 - ease((now - loop + 0.6) / 0.5);
+                const moved = ease((phase - 1.95) / 0.45);
+                const u = mix(weights[step], weights[step + 1], moved);
+                const [bx, by] = ball(u);
+                const mood = step + (moved > 0.5 ? 1 : 0);
+                if (mood >= WORSE) accent = bad;
+
+                // Forward runs 0 to 0.95; the gradient returns from 1.05 to 1.95
+                const forward = phase / 0.85 * count;
+                const settle = 1 - ease((phase - 1.0) / 0.35);
+                const backward = (phase - 1.15) / 0.8 * (count - 1);
+                const after = 1 - ease((phase - 2.05) / 0.35);
+                const reached = ease((phase - 0.85) / 0.15);
+
+                // The last state feeds the loss
+                const feed = k => [mix(last + 13, bx - 5, k), mix(MID, by, ease(k))];
+                const wire = reach => Array.from({ length: 17 }, (_, k) => feed(k / 16 * reach));
+                line(wire(1), 0, leaving);
+                if (reached > 0) line(wire(reached), 1, settle * leaving);
+                const back = clamp((phase - 1.02) / 0.15);
+                if (back > 0 && back < 1) dot(...feed(1 - back), 1, 1.6);
+
+                cells.forEach((x, n) => {
+                    const lit = ease((forward - n) * 2) * settle;
+                    line([[x, 88], [x, MID + 13]], lit);
+                    dot(x, 88, lit, 1.2);
+                    if (n === count - 1) return;
+                    const beads = Math.max(3, Math.round((gap - 28) / 8));
+                    line([[x + 13, MID], [x + gap - 13, MID]], lit);
+                    for (let k = 0; k < beads; k++) {
+                        const at = (k + 0.5) / beads;
+                        dot(x + mix(13, gap - 13, at), MID, clamp((forward - n - 0.3 - at * 0.7) * 6) * settle, 0.8);
+                    }
+                });
+
+                const strength = hop => Math.max(0.28, 0.86 ** hop);
+                for (let hop = 0; hop < count - 1 && backward > hop; hop++) {
+                    hopBack(cells[count - 1 - hop], cells[count - 2 - hop], MID, 15 + 15 * strength(hop), clamp(backward - hop), strength(hop) * after);
+                }
+
+                cells.forEach((x, n) => {
+                    const hop = count - 1 - n;
+                    const ahead = ease((forward - n) * 2) * settle;
+                    const behind = phase > 1.1 ? ease((backward - hop + 1) * 3 - 2) * strength(hop) * after : 0;
+                    const lit = Math.max(ahead, behind);
+                    ring(x, MID, 11.5, lit, 0.85 + lit * 0.3);
+                    if (!roomy) { dot(x, MID, lit, 1.5); return; }
+                    text('h', x - 2, MID, { lit, size: 12, style: 'italic' });
+                    text(n + 1, x + 4.5, MID + 3.5, { lit, size: 8 });
+                });
+
+                // The loss curve, the last few steps across it, and the slope at the point
+                line(curve);
+                curve.forEach(([x, y]) => dot(x, y, 0, 0.75));
+                const path = [...weights.slice(0, step + 1).map(ball), [bx, by]];
+                path.slice(1).forEach((p, k) => {
+                    const age = path.length - 2 - k;
+                    const shown = (step < STUCK ? 0.75 : 0.85 * 0.62 ** age) * leaving;
+                    if (shown < 0.05) return;
+                    line([path[k], p], 1, shown);
+                    dot(...path[k], 1, 0.9 * Math.sqrt(shown));
+                });
+                const slope = bump(phase - 1.85, 0.4) * leaving;
+                if (slope > 0.03 && step < STUCK) {
+                    const [x1, y1] = ball(u - 0.01);
+                    const [x2, y2] = ball(u + 0.01);
+                    const long = 22 / Math.hypot(x2 - x1, y2 - y1);
+                    line([[bx - (x2 - x1) * long, by - (y2 - y1) * long], [bx + (x2 - x1) * long, by + (y2 - y1) * long]], 1, slope);
+                }
+                dot(bx, by, 1, (2.2 + bump(phase - 0.98, 0.12) * 0.8) * leaving * ease(now / 0.4));
+
+                // Loss over time, level with the point on the curve
+                if (!plot) return;
+                const x0 = W - plot + 26;
+                const across = k => x0 + 8 + k / (weights.length - 1) * (plot - 44);
+                line([[x0, 6], [x0, 88], [W - 4, 88]]);
+                line([[bx + 6, by], [across(step + moved), by]], 0, 0.8 * leaving);
+                const best = weights.reduce((b, w, k) => (k <= mood && Math.abs(w - 0.5) < Math.abs(weights[b] - 0.5) ? k : b), 0);
+                const losses = [...weights.slice(0, step + 1).map((w, k) => [across(k), ball(w)[1]]), [across(step + moved), by]];
+                losses.slice(1).forEach((p, k) => {
+                    accent = Math.min(k + 1, mood) >= WORSE ? bad : normal;
+                    line([losses[k], p], 1, leaving);
+                    dot(...losses[k], 1, 0.9 * leaving);
+                });
+                dot(...losses.at(-1), 1, 1.6 * leaving);
+                accent = normal;
+                if (mood >= WORSE) ring(across(best), ball(weights[best])[1], 6.5, leaving, 0.55, 12);
+            };
+        },
+
+        // Theory put to work: ideas travel through what is known, get built, and come out
+        // as things people use. It names no project, so new ones need no change here.
+        project() {
+            const roomy = canvas.clientHeight >= 56;
+            const MID = 41;
+            const RAIL = 72;
+
+            // Theory: symbols joined into one web, in two staggered rows
+            const symbols = [...'∑∂λ∫θ∇πƒμ√Δσ∞φ'];
+            const known = Math.max(4, Math.round(W * 0.4 / 50));
+            const reach = W * 0.4;
+            const ideas = Array.from({ length: known }, (_, n) => [14 + n * (reach - 28) / (known - 1), n % 2 ? MID - 19 : MID + 19]);
+            const hub = [reach + 30, MID];
+            const between = ([x1, y1], [x2, y2], trim = 13) => {
+                const cut = trim / Math.hypot(x2 - x1, y2 - y1);
+                return k => [mix(x1, x2, mix(cut, 1 - cut, k)), mix(y1, y2, mix(cut, 1 - cut, k))];
+            };
+            const webs = ideas.flatMap((from, n) => [n + 1, n + 2].filter(m => m < known).map(m => between(from, ideas[m])));
+            webs.push(between(ideas[known - 2], hub, 16), between(ideas[known - 1], hub, 16));
+            // Each idea takes its own route: a different start, and different hops
+            const route = turn => {
+                const stops = [turn % 2];
+                for (let hop = turn; stops.at(-1) < known - 2; hop++) stops.push(stops.at(-1) + (hop % 3 ? 2 : 1));
+                return stops;
+            };
+
+            // Real life: products in line drawing, on a 46 x 40 field
+            const round = (x, y, r) => Array.from({ length: 17 }, (_, k) => [x + Math.cos(k / 16 * TURN) * r, y + Math.sin(k / 16 * TURN) * r]);
+            const box = (x, y, w, h) => [[x, y], [x + w, y], [x + w, y + h], [x, y + h], [x, y]];
+            const products = [
+                [box(2, 4, 42, 32), [[2, 13], [44, 13]], [[17, 19], [11, 24.5], [17, 30]], [[29, 19], [35, 24.5], [29, 30]]], // web app
+                [box(12, 0, 22, 40), [[12, 7], [34, 7]], [[12, 32], [34, 32]], round(23, 36, 1.4)], // phone app
+                [[[4, 2], [4, 38], [44, 38]], box(10, 24, 7, 14), box(22, 15, 7, 23), box(34, 6, 7, 32)], // analysis
+                [box(16, 14, 14, 12), round(5, 5, 4), round(41, 5, 4), round(5, 35, 4), round(41, 35, 4), [[8, 8], [16, 14]], [[38, 8], [30, 14]], [[8, 32], [16, 26]], [[38, 32], [30, 26]]], // network
+                [[[4, 4], [42, 4], [42, 28], [22, 28], [13, 37], [13, 28], [4, 28], [4, 4]], [[12, 12], [34, 12]], [[12, 20], [27, 20]]], // assistant
+                [box(11, 8, 24, 24), box(18, 15, 10, 10), ...[17, 23, 29].flatMap(k => [[[k, 8], [k, 2]], [[k, 32], [k, 38]]]), ...[14, 20, 26].flatMap(k => [[[11, k], [5, k]], [[35, k], [41, k]]])], // device
+                [[[2, 6], [9, 6], [15, 27], [37, 27], [42, 12], [11, 12]], round(18, 34, 3.5), round(34, 34, 3.5)], // shop
+                [[[2, 20], [23, 2], [44, 20]], [[8, 15], [8, 38], [38, 38], [38, 15]], [[19, 38], [19, 25], [27, 25], [27, 38]]] // building
+            ];
+            const start = hub[0] + 24;
+            const count = Math.min(products.length, Math.max(2, Math.floor((W - start) / 84)));
+            const wide = (W - start) / count;
+            const slot = n => start + (n + 0.5) * wide;
+            const wayDown = [[hub[0] + 15, MID], [hub[0] + 22, MID + 3], [start + 2, RAIL - 4], [start + 10, RAIL]];
+
+            const EVERY = 1.25;
+            const turns = count + 4; // the last few pass through a finished row
+            const loop = turns * EVERY + 2.4;
+
+            const scene = t => {
+                const now = t % loop;
+                const leaving = 1 - ease((now - loop + 0.6) / 0.5);
+                const glow = new Array(known).fill(0);
+                const made = new Array(count).fill(0);
+                const touched = new Array(count).fill(0);
+                const signals = [];
+                let working = 0;
+
+                webs.forEach(at => line([at(0), at(1)]));
+                for (let turn = 0; turn < turns; turn++) {
+                    const age = now - turn * EVERY;
+                    if (age < 0) break;
+                    // Through theory, 0 to 1.1s
+                    const stops = route(turn);
+                    const head = age / 1.1 * stops.length;
+                    const fade = 1 - ease((age - 1.2) / 0.6);
+                    stops.forEach((n, k) => {
+                        glow[n] = Math.max(glow[n], ease((head - k + 0.2) * 4) * fade);
+                        const last = k === stops.length - 1;
+                        const at = between(ideas[n], last ? hub : ideas[stops[k + 1]], last ? 16 : 13);
+                        const part = clamp(head - k);
+                        if (part <= 0 || fade <= 0) return;
+                        line([at(0), at(part)], 1, fade);
+                        if (part < 1) signals.push(at(part));
+                    });
+                    // Built, then carried along to where it is used
+                    working = Math.max(working, bump(age - 1.25, 0.25));
+                    const n = turn % count;
+                    const travel = clamp((age - 1.35) / 0.55);
+                    if (travel > 0 && travel < 1) {
+                        const x = mix(hub[0] + 15, slot(n), travel);
+                        const y = x > start + 10 ? RAIL : mix(MID, RAIL, ease((x - hub[0] - 15) / (start - hub[0] - 5)));
+                        signals.push([x, y]);
+                    }
+                    made[n] = Math.max(made[n], clamp((age - 1.85) / 0.75));
+                    touched[n] = Math.max(touched[n], bump(age - 2.0, 0.3));
+                }
+
+                ideas.forEach(([x, y], n) => text(symbols[n % symbols.length], x, y, { lit: glow[n] * leaving, size: unit(roomy ? 17 : 11), style: 'italic' }));
+
+                // The build step turns like a gear
+                ring(...hub, 8, 0.35 + 0.65 * working, 0.9, 12);
+                for (let k = 0; k < 8; k++) {
+                    const angle = k / 8 * TURN + t * 0.9;
+                    dot(hub[0] + Math.cos(angle) * 13, hub[1] + Math.sin(angle) * 13, 0.35 + 0.65 * working, 1.3 + working * 0.5);
+                }
+                dot(...hub, 1, 1.4 + working * 1.6);
+
+                line([...wayDown, [slot(count - 1), RAIL]]);
+                for (let x = start + 14; x < slot(count - 1); x += 8) dot(x, RAIL, 0, 0.8);
+
+                for (let n = 0; n < count; n++) {
+                    const x = slot(n);
+                    const strokes = products[n];
+                    dot(x, RAIL, ease(made[n] * 5) * leaving, 1.7 + touched[n]);
+                    strokes.forEach((stroke, k) => {
+                        const points = stroke.map(([px, py]) => [x - 23 + px, MID - 22 + py]);
+                        line(points);
+                        const part = clamp(made[n] * strokes.length - k) * (points.length - 1);
+                        if (part <= 0) return;
+                        const whole = Math.floor(part);
+                        const drawn = points.slice(0, whole + 1);
+                        if (whole < points.length - 1) drawn.push([mix(points[whole][0], points[whole + 1][0], part - whole), mix(points[whole][1], points[whole + 1][1], part - whole)]);
+                        line(drawn, 1, 1.3 * leaving, 1.7 + touched[n] * 0.7);
+                    });
+                }
+                signals.forEach(([x, y]) => dot(x, y, 1, 1.9));
+            };
+            scene.still = turns * EVERY + 0.6; // everything built
+            return scene;
+        },
+
+        // Two people in touch: a message crosses, and the reply comes back
+        contact() {
+            const columns = Math.floor(W / 17);
+            const people = [W * 0.14, W * 0.86];
+            const EVERY = 3;
+            return t => {
+                const now = t % EVERY;
+                const sender = people[Math.floor(t / EVERY) % 2];
+                const receiver = people[(Math.floor(t / EVERY) + 1) % 2];
+                const front = ease(now / 2.5) * (W * 0.72 + 40);
+                const fade = 1 - ease((now - 2.4) / 0.5);
+                for (let c = 0; c < columns; c++) {
+                    for (let r = 0; r < 6; r++) {
+                        const x = (c + 0.5) * W / columns;
+                        const y = 8.5 + r * 15;
+                        const distance = Math.hypot(x - sender, (y - 46) * 1.3);
+                        const crest = Math.max(bump(distance - front, 17), 0.5 * bump(distance - front + 44, 15)) * fade;
+                        // Both ends stay marked, and the message leaves a line between them
+                        const nearest = Math.min(Math.hypot(x - sender, y - 46), Math.hypot(x - receiver, y - 46));
+                        const home = nearest < 20 ? 0.9 : 0;
+                        const between = (r === 2 || r === 3) && (x - sender) * (receiver - sender) > 0
+                            && Math.abs(x - sender) < Math.min(front, Math.abs(receiver - sender));
+                        const lit = clamp(Math.max(crest * 1.3, home, between ? 0.55 * fade : 0));
+                        dot(x, y, lit, 0.7 + lit * 1.2);
+                    }
+                }
+            };
+        }
+    };
+
+    const page = path.split('/').pop().replace('.html', '') || 'index';
+    let draw = null;
+
+    function resize() {
+        const width = canvas.clientWidth;
+        const height = canvas.clientHeight;
+        if (!width || !height) { draw = null; return; }
+        const sharp = window.devicePixelRatio || 1;
+        canvas.width = Math.round(width * sharp);
+        canvas.height = Math.round(height * sharp);
+        scale = canvas.height / H;
+        W = canvas.width / scale;
+        radius = height < 50 ? 2.6 : 2; // stay visible when small
+        draw = (scenes[page] || scenes.contact)();
+    }
+
+    function render(t, opening) {
+        if (!draw) return;
+        const style = getComputedStyle(canvas);
+        muted = style.getPropertyValue('--muted');
+        normal = style.getPropertyValue('--accent');
+        bad = style.getPropertyValue('--bad');
+        accent = normal;
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        ctx.setTransform(scale, 0, 0, scale, 0, 0);
+        ctx.save();
+        if (opening < 1) {
+            // Opens outwards from the title
+            ctx.beginPath();
+            ctx.rect(0, 0, W * opening, H);
+            ctx.clip();
+        }
+        draw(t);
+        ctx.restore();
+    }
+
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+        // One telling moment, held still
+        const still = () => draw?.still ?? { about: 10.6, research: 12.5 }[page] ?? 4.4;
+        new ResizeObserver(() => { resize(); render(still(), 1); }).observe(canvas);
+        new MutationObserver(() => render(still(), 1)).observe(document.documentElement, { attributeFilter: ['data-theme'] });
+        return;
+    }
+
+    // Runs only while the drawing is on screen
+    let start = null;
+    let frame = null;
+    const tick = now => {
+        start ??= now;
+        const t = (now - start) / 1000;
+        render(t, ease(t / 1.1));
+        frame = requestAnimationFrame(tick);
+    };
+    new ResizeObserver(resize).observe(canvas);
+    new IntersectionObserver(([entry]) => {
+        cancelAnimationFrame(frame);
+        if (entry.isIntersecting) frame = requestAnimationFrame(tick);
+    }).observe(canvas);
+});
+
 // ── Dark mode ────────────────────────────────────────────
 const MOON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>`;
 const SUN_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>`;
@@ -169,6 +802,9 @@ async function loadNavBar() {
             window.requestAnimationFrame(() => positionIndicator(true));
         }, 50);
 
+        // Label widths change once the web font arrives
+        document.fonts.ready.then(() => positionIndicator(true));
+
         window.addEventListener('resize', () => {
             window.requestAnimationFrame(positionIndicator);
         });
@@ -215,26 +851,24 @@ if (contactForm) {
     const statusEl = document.getElementById('formStatus');
     contactForm.addEventListener('submit', async function (e) {
         e.preventDefault();
-        const formData = new FormData(contactForm);
+        const submitBtn = contactForm.querySelector('button[type="submit"]');
+        submitBtn.disabled = true;
+        statusEl.textContent = 'Sending...';
         try {
             const response = await fetch(contactForm.action, {
-                method: contactForm.method,
-                mode: 'no-cors',
-                body: formData
+                method: 'POST',
+                headers: { Accept: 'application/json' },
+                body: new FormData(contactForm)
             });
-            // Since mode is no-cors, we cannot read response, assume success
-            if (statusEl) {
-                statusEl.textContent = 'Message sent successfully.';
-                statusEl.style.color = 'var(--text)';
-            }
-            // Optionally clear form fields
+            const result = await response.json();
+            if (!response.ok || !result.success) throw new Error(result.message || response.status);
+            statusEl.textContent = 'Message sent successfully.';
             contactForm.reset();
         } catch (err) {
             console.error('Contact form submission failed:', err);
-            if (statusEl) {
-                statusEl.textContent = 'Failed to send message. Please try again later.';
-                statusEl.style.color = 'var(--text)';
-            }
+            statusEl.textContent = 'Failed to send message. Please try again later.';
+        } finally {
+            submitBtn.disabled = false;
         }
     });
 }
@@ -244,6 +878,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const searchInput = document.getElementById('researchSearch');
     const filterSelect = document.getElementById('researchFilter');
     const researchItems = document.querySelectorAll('.research-item');
+    const researchEmpty = document.getElementById('researchEmpty');
 
     if (searchInput && filterSelect && researchItems.length > 0) {
         function filterPapers() {
@@ -251,18 +886,11 @@ document.addEventListener('DOMContentLoaded', () => {
             const filterCategory = filterSelect.value;
 
             researchItems.forEach(item => {
-                const text = item.innerText.toLowerCase();
-                const category = item.getAttribute('data-category');
-
-                const matchesSearch = text.includes(searchTerm);
-                const matchesCategory = (filterCategory === 'all' || category === filterCategory);
-
-                if (matchesSearch && matchesCategory) {
-                    item.style.display = '';
-                } else {
-                    item.style.display = 'none';
-                }
+                const matchesSearch = item.textContent.toLowerCase().includes(searchTerm);
+                const matchesCategory = (filterCategory === 'all' || item.dataset.category === filterCategory);
+                item.hidden = !(matchesSearch && matchesCategory);
             });
+            researchEmpty.hidden = Array.from(researchItems).some(item => !item.hidden);
         }
 
         searchInput.addEventListener('input', filterPapers);
@@ -275,6 +903,8 @@ document.addEventListener('DOMContentLoaded', () => {
     const projectSearchInput = document.getElementById('projectSearch');
     const projectFilterSelect = document.getElementById('projectFilter');
     const projectItems = document.querySelectorAll('.project-item');
+    const projectGroups = document.querySelectorAll('.project-group');
+    const projectEmpty = document.getElementById('projectEmpty');
 
     if (projectSearchInput && projectFilterSelect && projectItems.length > 0) {
         function filterProjects() {
@@ -282,19 +912,17 @@ document.addEventListener('DOMContentLoaded', () => {
             const filterCategory = projectFilterSelect.value;
 
             projectItems.forEach(item => {
-                const text = item.innerText.toLowerCase();
-                const categoryStr = item.getAttribute('data-category') || '';
-                const categories = categoryStr.split(',');
-
-                const matchesSearch = text.includes(searchTerm);
+                const categories = (item.getAttribute('data-category') || '').split(',');
+                const matchesSearch = item.textContent.toLowerCase().includes(searchTerm);
                 const matchesCategory = (filterCategory === 'all' || categories.includes(filterCategory));
-
-                if (matchesSearch && matchesCategory) {
-                    item.style.display = '';
-                } else {
-                    item.style.display = 'none';
-                }
+                item.hidden = !(matchesSearch && matchesCategory);
             });
+
+            // Hide a group's heading when nothing under it matches
+            projectGroups.forEach(group => {
+                group.hidden = !group.querySelector('.project-item:not([hidden])');
+            });
+            projectEmpty.hidden = Array.from(projectItems).some(item => !item.hidden);
         }
 
         projectSearchInput.addEventListener('input', filterProjects);
@@ -311,42 +939,83 @@ document.addEventListener('DOMContentLoaded', () => {
             <button class="image-modal-nav image-modal-prev" id="imageModalPrev" aria-label="Previous image">&#10094;</button>
             <button class="image-modal-nav image-modal-next" id="imageModalNext" aria-label="Next image">&#10095;</button>
             <img class="image-modal-content" id="imageModalImg" alt="Zoomed screenshot">
+            <p class="image-modal-caption" id="imageModalCaption" aria-live="polite"></p>
         </div>
     `;
     document.body.insertAdjacentHTML('beforeend', modalHTML);
 
     const modal = document.getElementById('imageModal');
     const modalImg = document.getElementById('imageModalImg');
+    const modalCaption = document.getElementById('imageModalCaption');
     const closeBtn = document.querySelector('.image-modal-close');
     const prevBtn = document.getElementById('imageModalPrev');
     const nextBtn = document.getElementById('imageModalNext');
 
     let currentGallery = [];
     let currentIndex = 0;
+    let opener = null;
 
     // Make gallery images clickable
     const galleries = document.querySelectorAll('.image-gallery');
     galleries.forEach(gallery => {
         const images = Array.from(gallery.querySelectorAll('img'));
         images.forEach((img, index) => {
+            // Number each image and caption it with its own title
+            const figure = document.createElement('figure');
+            const caption = document.createElement('figcaption');
+            const number = document.createElement('span');
+            number.className = 'fig-no';
+            number.textContent = `Fig. ${index + 1}.`;
+            caption.append(number, ` ${img.title}`);
+            img.replaceWith(figure);
+            figure.append(img, caption);
+
             img.style.cursor = 'zoom-in';
-            img.addEventListener('click', () => {
-                currentGallery = images;
-                currentIndex = index;
-                showImage();
-                modal.classList.add('show');
-                document.body.style.overflow = 'hidden'; // Prevent background scrolling
+            img.tabIndex = 0;
+            img.setAttribute('role', 'button');
+
+            // Compact cards show only their cover; the viewer has the rest
+            figure.hidden = Boolean(gallery.closest('.compact')) && !img.classList.contains('cover');
+
+            img.addEventListener('click', () => openImage(images, index, img));
+            img.addEventListener('keydown', (e) => {
+                if (e.key !== 'Enter' && e.key !== ' ') return;
+                e.preventDefault();
+                openImage(images, index, img);
             });
         });
+
+        const card = gallery.closest('.compact');
+        if (card && images.length > 1) {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.textContent = `View ${images.length} images`;
+            btn.addEventListener('click', () => openImage(images, 0, btn));
+            card.querySelector('.socials').prepend(btn);
+        }
     });
+
+    function openImage(images, index, from) {
+        currentGallery = images;
+        currentIndex = index;
+        opener = from;
+        showImage();
+        modal.classList.add('show');
+        modal.setAttribute('aria-hidden', 'false');
+        document.body.style.overflow = 'hidden'; // Prevent background scrolling
+        closeBtn.focus();
+    }
 
     function showImage() {
         if (currentGallery.length === 0) return;
-        modalImg.src = currentGallery[currentIndex].src;
+        const img = currentGallery[currentIndex];
+        modalImg.src = img.src;
+        modalImg.alt = img.alt;
+        modalCaption.innerHTML = img.nextElementSibling.innerHTML;
 
         // Hide/show nav buttons based on bounds
-        prevBtn.style.display = currentGallery.length > 1 ? 'block' : 'none';
-        nextBtn.style.display = currentGallery.length > 1 ? 'block' : 'none';
+        prevBtn.style.display = currentGallery.length > 1 ? '' : 'none';
+        nextBtn.style.display = currentGallery.length > 1 ? '' : 'none';
     }
 
     function showPrev(e) {
@@ -366,8 +1035,9 @@ document.addEventListener('DOMContentLoaded', () => {
     // Close modal logic
     function closeModal() {
         modal.classList.remove('show');
+        modal.setAttribute('aria-hidden', 'true');
         document.body.style.overflow = '';
-        setTimeout(() => { modalImg.src = ''; }, 300); // clear after fade out
+        opener?.focus();
     }
 
     if (prevBtn) prevBtn.addEventListener('click', showPrev);
