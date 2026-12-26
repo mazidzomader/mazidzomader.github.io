@@ -64,7 +64,7 @@ async function updateIntroStats() {
 
     if (researchCountEl) {
         const count = await countItems('/en/research.html', '.research-item');
-        researchCountEl.textContent = count !== null ? count + '+' : '1+';
+        researchCountEl.textContent = count !== null ? count + '+' : '2+';
     }
 }
 

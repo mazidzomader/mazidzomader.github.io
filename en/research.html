@@ -78,6 +78,7 @@
                     <input type="text" id="researchSearch" placeholder="Search by title, keyword, or venue...">
                     <select id="researchFilter" aria-label="Filter by category">
                         <option value="all">All Categories</option>
+                        <option value="independent">Independent Research</option>
                         <option value="coursework">Coursework</option>
                         <option value="published">Published</option>
                         <option value="preprint">Preprint</option>
@@ -85,6 +86,27 @@
                 </div>
 
                 <div class="research-list">
+                    <section class="research-item container" data-category="independent">
+                        <h3><a href="https://drive.google.com/file/d/1beVxoY3p-lgoqh4tjOgeaolV_S4cKIXU/view?usp=drive_link" target="_blank" rel="noreferrer" class="link bold"><span class="paper-name">What Can a Small Elicited Corpus Teach a Translation Model?</span> An Empirical Study of Bangla-to-IPA Translation for Eight Low-Resource Languages of Bangladesh</a></h3>
+                        <div class="byline">
+                            <p><strong>Author:</strong> <span class="me">Abdullah Al Mazid Zomader</span></p>
+                            <p><strong>Year:</strong> 2026 <span class="tag">Independent Research</span></p>
+                        </div>
+                        <div class="summary">
+                            <p>Fine-tunes ByT5, NLLB-200 and TranslateGemma to translate Bangla into IPA transcriptions of eight languages, using only 14,609 training pairs in total. The best model reaches 36.4 chrF++, against 26.5 for a prompted 14B LLM, but no system translates usably yet: 71% of the single-word answers never appear in the training data, so the bottleneck is vocabulary coverage, not the model.</p>
+                            <div class="socials">
+                                <a class="link" href="https://github.com/matnos-lab-git/bangla-ipa-indigenous-mt" target="_blank" rel="noreferrer">Code</a>
+                                <a class="link" href="https://drive.google.com/file/d/1beVxoY3p-lgoqh4tjOgeaolV_S4cKIXU/view?usp=drive_link" target="_blank" rel="noreferrer">PDF</a>
+                                <a class="link" href="https://huggingface.co/collections/big-boy-mazid/bangla-ipa-indigenous-mt" target="_blank" rel="noreferrer">Models</a>
+                            </div>
+                        </div>
+                        <div class="image-gallery">
+                            <img loading="lazy" decoding="async" width="2209" height="1257" src="/images/Research2/Shared vs Separate Models.png" alt="Two dot plots by language: test chrF++ of one shared model against separate models, and the share of test sentences answered with a memorised training sentence" title="One shared model against separate models: quality and memorised outputs">
+                            <img loading="lazy" decoding="async" width="900" height="520" src="/images/Research2/Model Results.png" alt="Bar chart of test chrF++ for ten systems, from ByT5-large at 36.4 down to random output at 8.5" title="Test chrF++ of the fine-tuned models and baselines">
+                            <img loading="lazy" decoding="async" width="2032" height="773" src="/images/Research2/Study Design.png" alt="Flow diagram of the study: corpus, split, untrained baselines, separate and shared models, model families, and diagnosis" title="Study design">
+                        </div>
+                    </section>
+
                     <section class="research-item container" data-category="coursework">
                         <h3><a href="https://drive.google.com/file/d/1L1hhtKRZwpsVM-T7WIkDwIAUcZvxw2aF/view?usp=sharing" target="_blank" rel="noreferrer" class="link bold"><span class="paper-name">CARBON-MED:</span> Comparative Analysis of Resource-efficient Benchmarking and Optimization of Neural and Machine learning models under Emission constraints for Diagnostical datasets</a></h3>
                         <div class="byline">
